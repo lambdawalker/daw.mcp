@@ -15,8 +15,9 @@ from fastapi.testclient import TestClient
 
 import server
 from instruments import open_instrument
-from models import Instrument, Settings
+from models import Instrument, RenderOptions, Settings
 from tests.fixtures import ensemble, melody, smf
+from worker import RenderWorker, WorkerUnavailable
 
 
 @unittest.skipUnless(os.environ.get("MDA_VST3"), "Set MDA_VST3 for the native integration test")
@@ -83,3 +84,21 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(audio.getnframes(), saved["metrics"]["frames"])
             self.assertEqual(audio.getnchannels(), 2)
         self.assertFalse(saved["metrics"]["silent"])
+
+    def test_timeout_retires_render_process(self):
+        vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
+        cfg = Settings(instruments={"piano": {"vst3": vst, "plugin_name": "mda Piano"}})
+        worker = RenderWorker(cfg)
+        self.addCleanup(worker.close)
+        self.assertTrue(worker.catalog["piano"]["loaded"])
+        job = smf(melody()), RenderOptions(instrument_id="piano")
+        # Simulate the deadline at the pipe, independent of machine speed.
+        with (
+            patch.object(worker._pipe, "poll", return_value=False),
+            self.assertRaises(TimeoutError),
+        ):
+            worker.render(*job)
+        self.assertFalse(worker.alive)
+        self.assertFalse(worker._process.is_alive())
+        with self.assertRaises(WorkerUnavailable):
+            worker.render(*job)

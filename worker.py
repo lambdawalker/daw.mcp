@@ -70,6 +70,10 @@ class RenderWorker:
 
     def _receive(self) -> tuple[int, object]:
         if not self._pipe.poll(self.settings.render_timeout_seconds):
+            # A timed-out plugin cannot be safely reused. Stop it before
+            # closing the receiving end, even if it is about to reply.
+            self._process.kill()
+            self._process.join(timeout=5)
             raise TimeoutError("Native worker timed out")
         # Never unpickle a response from the native process.
         return json.loads(self._pipe.recv_bytes(maxlength=16 * 1024 * 1024))
