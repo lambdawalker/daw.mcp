@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 import server
 from instruments import open_instrument
 from models import Instrument, RenderOptions, Settings
+from render_pool import RenderPool
 from run_server import listener_url
 from tests.fixtures import ensemble, melody, smf
 from worker import RenderWorker, WorkerUnavailable
@@ -62,7 +63,13 @@ class NativeTest(unittest.TestCase):
         client = self.enterContext(
             TestClient(server.app, headers={"Authorization": f"Bearer {token}"})
         )
-        self.assertEqual(client.get("/health").json()["loaded_instruments"], ["piano", "synth"])
+        self.assertEqual(client.get("/health").json()["loaded_instruments"], [])
+        self.assertEqual(client.get("/health").json()["available_instruments"], ["piano", "synth"])
+        self.assertEqual(client.get("/instruments").json()["piano"]["status"], "idle")
+        self.assertEqual(
+            client.post("/instruments/load", json={"aliases": ["piano"]}).status_code, 200
+        )
+        self.assertEqual(client.get("/health").json()["loaded_instruments"], ["piano"])
         catalog = client.get("/instruments").json()["piano"]["parameters"]
         self.assertEqual(list(catalog), ["envelope_decay"])
         self.assertEqual(catalog["envelope_decay"]["value"], 40.0)
@@ -87,12 +94,36 @@ class NativeTest(unittest.TestCase):
             "/render", data={"config": json.dumps(options)}, files={"midi": ("a.mid", ensemble())}
         )
         self.assertEqual(result.status_code, 200)
+        self.assertEqual(client.get("/health").json()["loaded_instruments"], ["piano", "synth"])
         saved = result.json()
         with wave.open(io.BytesIO((temp / "renders" / saved["filename"]).read_bytes())) as audio:
             self.assertEqual(audio.getnframes(), 88200)
             self.assertEqual(audio.getnframes(), saved["metrics"]["frames"])
             self.assertEqual(audio.getnchannels(), 2)
         self.assertFalse(saved["metrics"]["silent"])
+
+    def test_parallel_first_render_uses_distinct_warm_processes(self):
+        vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
+        cfg = Settings(
+            parallel_loads=2,
+            instruments={
+                "piano": {"vst3": vst, "plugin_name": "mda Piano"},
+                "synth": {"vst3": vst, "plugin_name": "mda DX10"},
+                "unused": {"vst3": vst, "plugin_name": "mda Piano"},
+            },
+        )
+        pool = RenderPool(cfg, lambda *_: None)
+        self.addCleanup(pool.close)
+        self.assertFalse(pool._owners)
+        opts = RenderOptions(channels={"0": "piano", "1": "synth"})
+        audio, metrics = pool.render(ensemble(), opts)
+        self.assertEqual(audio[:4], b"RIFF")
+        self.assertFalse(metrics["silent"])
+        self.assertEqual(pool.catalog["unused"]["status"], "idle")
+        owners = pool._owners.copy()
+        self.assertEqual(len(set(owners.values())), 2)
+        pool.render(ensemble(), opts)
+        self.assertEqual(pool._owners, owners)
 
     def test_timeout_retires_render_process(self):
         vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
@@ -148,6 +179,7 @@ class LauncherTest(unittest.TestCase):
         script = "run-server.bat" if os.name == "nt" else "run-server.sh"
         for name in (script, ".python-version", "pyproject.toml", "uv.lock", "README.md"):
             shutil.copy(root / name, project)
+        shutil.copytree(root / "admin_ui", project / "admin_ui")
         for source in root.glob("*.py"):
             shutil.copy(source, project)
         instruments = {}
@@ -175,6 +207,9 @@ class LauncherTest(unittest.TestCase):
             str(project / script),
             "--port",
             str(port),
+            "--admin-port",
+            "0",
+            "--no-browser",
             "--limit-max-requests",
             str(requests),
         ]
@@ -209,6 +244,23 @@ class LauncherTest(unittest.TestCase):
                 self.assertIsNotNone(match)
                 token = match[1].decode("ascii")
             invite = link.fragment.removeprefix("token=")
+            private = urlsplit(
+                next(line for line in stdout.decode().splitlines() if "/#" in line).split()[-1]
+            )
+            self.assertEqual(private.hostname, "127.0.0.1")
+            self.assertNotEqual(private.port, link.port)
+            admin = HTTPConnection(private.hostname, private.port, timeout=10)
+            try:
+                for key, code in [(token, 401), (invite, 401), (private.fragment, 200)]:
+                    admin.request("GET", "/api/server", headers={"Authorization": f"Bearer {key}"})
+                    response = admin.getresponse()
+                    self.assertEqual(response.status, code)
+                    data = json.load(response)
+                self.assertEqual(data["phase"], "ready" if instruments else "empty")
+                self.assertEqual(data["address"], f"http://127.0.0.1:{link.port}")
+                self.assertEqual([item["alias"] for item in data["items"]], list(instruments))
+            finally:
+                admin.close()
             client = HTTPConnection(link.hostname, link.port, timeout=10)
             try:
                 client.request("GET", link.path)
@@ -223,7 +275,9 @@ class LauncherTest(unittest.TestCase):
                     client.request("GET", "/health", headers={"Authorization": f"Bearer {key}"})
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
-                    self.assertEqual(json.load(response)["loaded_instruments"], list(instruments))
+                    health = json.load(response)
+                    self.assertEqual(health["loaded_instruments"], [])
+                    self.assertEqual(health["available_instruments"], list(instruments))
                 headers = {"Authorization": f"Bearer {session}"}
                 client.request("GET", "/instruments", headers=headers)
                 response = client.getresponse()

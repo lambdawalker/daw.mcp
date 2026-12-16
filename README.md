@@ -6,16 +6,27 @@ Render MIDI on a Windows host from an isolated VM or container. FastAPI accepts 
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on x64 Windows. The launchers use the pinned Python 3.12 environment and install locked dependencies on first run.
 
-### Local admin dashboard
+### Start the host
 
-Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell. This opens **Plugin library** in your browser. You can set up the whitelist before starting the renderer. The first approved instrument creates `config.yaml`.
+Run `.\run-server.bat` on Windows or `./run-server.sh` in a POSIX shell. This starts the renderer and opens its private dashboard in one command. The older `run-admin` scripts are shortcuts for the same host. Run just one launcher. Stop both listeners with Ctrl+C.
+
+The renderer reads the whitelist at startup **without loading any VSTs**. The **Server** tab shows the API address, instrument states, load progress and durations, the current render and the last 40 API requests. Use **Copy new AI link** to replace any unused invitation. Active sessions continue. Keep the private dashboard link and operator token on the host.
+
+- **Idle** instruments are enabled and load on first use. A render loads only its required instruments and reuses them on subsequent requests. Choose **Load** to prepare one manually, for example before a large job.
+- **Parallel loads** controls how many new instruments can initialize together for one request. Auto uses 60% of available logical CPUs, rounded to the nearest whole number with a minimum of one. Choose 1–8 to limit memory pressure. The dashboard saves `parallel_loads` in `config.yaml`. This is separate from approval checks in **Plugin library**.
+- **Queued** and **Loading** show work in progress. The progress bar covers the requested batch. **Ready** means the instrument is warm. **Failed** includes a reason and a retry action. A timed-out process can affect other instruments it owns.
+- **Render activity** shows the current aliases and recent request status codes and durations. The host excludes request bodies, headers and credentials from this view.
+
+The render API defaults to `127.0.0.1:8765`. The dashboard has its own credential and stays on `127.0.0.1:8766` even if the render API is bound to another interface. Use `--admin-port 0` for a free dashboard port or `--no-browser` to open the private console link yourself. The VM's API token cannot administer the host.
+
+### Plugin library
+
+Choose **Plugin library** to manage access. A fresh checkout can start without `config.yaml`. Approving an instrument or saving a load limit creates the file.
 
 1. Search by plugin, vendor, alias, category or description. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
 2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Plugins that declare themselves as effects are view-only. Legacy VST2 DLLs are outside this host's scope.
 3. To enable several instruments, select rows using the shortcuts below or click **Select all** to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Each approved selection runs in the background. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
-4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
-
-The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
+4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer checks for edits every second and before every authenticated render request. Changes apply after any current render finishes. Use `GET /instruments` to verify loaded status.
 
 #### Browse and inspect plugins
 
@@ -79,19 +90,7 @@ For manual setup, copy `config.example.yaml` to `config.yaml` if it does not exi
 - Alternatively, use `preset` for a local `.vstpreset` or omit both for the factory sound. Optional `defaults` override patch parameters. Use `expose` to allow only selected parameter names, or `[]` to disable tweaks. Omission exposes usable controls.
 - Keep the config, patches and plugin directories inaccessible to the VM. Use a dedicated non-admin Windows account. For JSON saves, grant it write access to `C:\MIDIAirlock\renders`. Keep that directory local and private.
 
-### Start the renderer
-
-On Windows, run the launcher from PowerShell.
-
-```powershell
-.\run-server.bat
-```
-
-From a POSIX shell, run the shell launcher.
-
-```sh
-./run-server.sh
-```
+### Connect an AI agent
 
 Once the renderer is listening, **copy just the full AI invitation URL** from the console into a trusted agent's chat. Include everything after `#`. The agent needs HTTP access to the renderer and the ability to make requests with custom headers.
 
@@ -99,7 +98,7 @@ Once the renderer is listening, **copy just the full AI invitation URL** from th
 http://127.0.0.1:8765/ai#token=<one-use-invitation>
 ```
 
-The link works once within **15 minutes**. The agent reads the instructions at `GET /ai`, exchanges the invitation for an **eight-hour session**, and checks which instruments are loaded. Opening the prompt or previewing the link leaves the invitation available. Restarting the server invalidates all invitations and sessions.
+The link works once within **15 minutes**. The agent reads the instructions at `GET /ai`, exchanges the invitation for an **eight-hour session**, and lists the instruments available on demand. Opening the prompt or previewing the link leaves the invitation available. Restarting the server invalidates all invitations and sessions.
 
 The default address `127.0.0.1` works for an agent on the same machine. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. For a tunnel, use the address reachable by the agent and keep the entire `/ai#token=…` suffix. Keep the port off public interfaces.
 
@@ -125,7 +124,7 @@ $base = 'http://127.0.0.1:8765'
 }
 ```
 
-Both launchers use the locked runtime, listen on `127.0.0.1:8765` by default and run one worker. They accept Uvicorn options such as `--port 8770`. Use `--port 0` to choose an available port. Stop the server with Ctrl+C.
+The launcher accepts Uvicorn options such as `--port 8770`. Use `--port 0` to choose an available render port.
 
 ## Agent example
 
@@ -174,8 +173,9 @@ print(json.loads(response.headers["X-Audio-Metrics"]))
 ## API
 
 - `GET /ai` is a public plain-text prompt. It contains no credentials, catalog or host settings. The fragment after `#` stays in the original link. The agent reads it there and sends the invitation as `Authorization: Bearer <invitation>` to `POST /session` with an empty body. HTTP 201 returns `access_token`, `token_type` and `expires_in` in seconds.
-- `GET /health`, `GET /instruments` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
-- `GET /health` returns status, sample rate and loaded IDs. `GET /instruments` returns every alias with `loaded` and a `parameters` map. Values are the startup baseline, including configured defaults. Check units, bounds, steps and enum choices before sending overrides.
+- `GET /health`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
+- `GET /health` distinguishes `available_instruments` from `loaded_instruments`. A healthy idle server can report empty `loaded_instruments`. `GET /instruments` returns each alias with `status`, `loaded` and `parameters`. Both reads leave idle instruments unloaded.
+- To inspect parameters before rendering, send `POST /instruments/load` with JSON `{"aliases":["piano"]}`. It returns the requested entries with their parameter maps. Check units, bounds, steps and enum choices before sending overrides. Use this only when needed. A regular render loads its instruments automatically.
 - `POST /render` accepts the multipart fields above or one JSON object with `midi_base64` alongside the same options. Send exactly one routing mode. Unknown fields, duplicate JSON keys, file destinations and unknown aliases are rejected. Uploaded filenames are ignored.
 
 | Mode | Example options |
@@ -193,9 +193,9 @@ Indices start at zero. Track indices include conductor tracks. Channel routes us
 
 The defaults accept type 0/1 PPQN MIDI up to 1 MiB, 256 tracks, 60,000 events and 16 routes. Each route accepts at most 100 events at one timestamp to accommodate Pedalboard's timing check. SysEx, SMPTE time division and asynchronous type 2 files are rejected. The 180 s maximum includes rests and the tail (default 1 s, maximum 5 s). JSON saves stop at 256 files or 1 GiB. Clean up locally or set either storage limit to zero to disable saves.
 
-One spawned worker loads and warms the instruments at startup. It resets plugins and FX, restores saved state and renders on its main thread. [Pedalboard can internally recreate a native instrument](https://github.com/spotify/pedalboard/blob/v0.9.26/pedalboard/ExternalPlugin.h#L1094-L1106) during `reset()`, so sample reload cost depends on the plugin. The process isolates crashes but has the Windows account's privileges. Trust only locally vetted plugins and patches.
+A single HTTP worker coordinates isolated native processes. Each process owns its plugins and performs initialization, resets, state restoration and synthesis on its main thread. The mixer combines unquantized stereo routes in order before applying master processing and encoding one WAV. Renders remain serialized. Unchanged instruments stay warm across whitelist edits. Removing an alias releases its slot and changing the sample rate invalidates all warm slots. The first render includes any required loads in its timeout budget. [Pedalboard can internally recreate a native instrument](https://github.com/spotify/pedalboard/blob/v0.9.26/pedalboard/ExternalPlugin.h#L1094-L1106) during `reset()`, so sample reload cost depends on the plugin. The process isolates crashes but has the Windows account's privileges. Trust only locally vetted plugins and patches.
 
-Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), restart the service. Restart after replacing a patch or plugin file at the same path. If the config is missing or invalid, the render API returns `503` until it is corrected.
+Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), inspect the failed instrument in **Server**. Retry after resolving any plugin or license issue. Restart after replacing a patch or plugin file at the same path. If the config is missing or invalid, the render API returns `503` until it is corrected.
 
 ## Development
 

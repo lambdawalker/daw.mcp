@@ -70,6 +70,21 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(response.status_code, expected, response.text)
         return response.json()
 
+    def test_parallel_load_limit_is_persisted_without_loading_or_dropping_aliases(self):
+        url = "/api/server/parallel"
+        self.cfg.write_text("# Example\ninstruments: {piano: {vst3: Synth.VST3}}\n")
+        self.scan()
+        for limit in (9, 0, True, 1.1, "3"):
+            self.assertEqual(self.client.post(url, json={"parallel_loads": limit}).status_code, 422)
+        for limit in (3, 1, None):
+            response = self.client.post(url, json={"parallel_loads": limit})
+            self.assertEqual(response.status_code, 200, response.text)
+            config = read_config(self.cfg)
+            self.assertEqual(config.parallel_loads, limit)
+            self.assertEqual(list(config.instruments), ["piano"])
+            self.assertIn("# Example", self.cfg.read_text())
+        self.probe.assert_not_called()
+
     def test_parallel_check_limits(self):
         for cores, automatic in [(1, 1), (2, 1), (8, 5), (12, 7), (16, 10), (128, 64)]:
             with self.subTest(cores=cores), patch("whitelist.available_cores", return_value=cores):
@@ -679,7 +694,7 @@ class NativeAccessTest(unittest.TestCase):
         native = next(row for row in active["plugins"] if row["alias"] == "piano")["native"]
         self.assertEqual(native["kind"], "instrument")
         self.assertTrue(native["vendor"])
-        self.assertEqual(agent.get("/health").json()["loaded_instruments"], ["piano"])
+        self.assertEqual(agent.get("/health").json()["available_instruments"], ["piano"])
         payload = {
             "instrument_id": "piano",
             "midi_base64": base64.b64encode(smf(melody())).decode(),
@@ -696,7 +711,7 @@ class NativeAccessTest(unittest.TestCase):
             [(rows["mda Piano"], "piano"), (rows["mda DX10"], "synth")], parallel_checks=2
         )
         self.assertEqual(result["enabled"], ["piano", "synth"])
-        self.assertEqual(agent.get("/health").json()["loaded_instruments"], ["piano", "synth"])
+        self.assertEqual(agent.get("/health").json()["available_instruments"], ["piano", "synth"])
         self.assertIs(worker, server.app.state.worker)
         config.write_bytes(b"invalid: {}")
         self.assertEqual(agent.get("/health").status_code, 503)
@@ -708,7 +723,14 @@ class LauncherTest(unittest.TestCase):
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())) / "host with spaces"
         checkout.mkdir()
         script = "run-admin.bat" if os.name == "nt" else "run-admin.sh"
-        for name in (script, ".python-version", "pyproject.toml", "uv.lock", "README.md"):
+        for name in (
+            script,
+            script.replace("admin", "server"),
+            ".python-version",
+            "pyproject.toml",
+            "uv.lock",
+            "README.md",
+        ):
             shutil.copy(root / name, checkout)
         for source in root.glob("*.py"):
             shutil.copy(source, checkout)
@@ -717,7 +739,7 @@ class LauncherTest(unittest.TestCase):
         env = dict(os.environ, DAW_VST3_DIRS=str(checkout))
         for key in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "DAW_API_TOKEN", "VST3_PATH"):
             env.pop(key, None)
-        command = [str(checkout / script), "--no-browser", "--port", "0"]
+        command = [str(checkout / script), "--no-browser", "--port", "0", "--admin-port", "0"]
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
         # Keep the temporary private URL out of CI logs.
@@ -729,7 +751,7 @@ class LauncherTest(unittest.TestCase):
         try:
             deadline = time.monotonic() + 45
             while process.poll() is None and time.monotonic() < deadline:
-                line = output.read_bytes().splitlines()
+                line = [row for row in output.read_bytes().splitlines() if b"/#" in row]
                 if line and b"127.0.0.1:" in line[-1] and b"/#" in line[-1]:
                     url = urlsplit(line[-1].decode().split()[-1])
                     break

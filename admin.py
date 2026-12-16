@@ -1,22 +1,16 @@
 """Interactive, loopback-only host administration. Never mounted on the render API."""
 
-import argparse
 import asyncio
-import os
 import secrets
-import socket
-import threading
-import webbrowser
-from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 
-import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field, ValidationError
 
-from models import MAX_INSTRUMENTS, Alias, StrictModel
+from models import MAX_INSTRUMENTS, Alias, LoadSelection, StrictModel
+from server import load_instruments
 from whitelist import MAX_MANUAL_CHECKS, Whitelist
 
 HOST = "127.0.0.1"
@@ -50,6 +44,10 @@ class CheckLimit(StrictModel):
     parallel_checks: ParallelChecks | None
 
 
+class LoadLimit(StrictModel):
+    parallel_loads: ParallelChecks | None
+
+
 class BulkEnable(StrictModel):
     items: list[Selection] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
     parallel_checks: ParallelChecks | None = None
@@ -67,14 +65,16 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
     try:
         return model.model_validate_json(data)
     except ValidationError as exc:
-        if any(error["loc"] == ("parallel_checks",) for error in exc.errors()):
+        if any(
+            error["loc"] in (("parallel_checks",), ("parallel_loads",)) for error in exc.errors()
+        ):
             raise HTTPException(
                 422, f"Choose Auto or a whole number from 1 to {MAX_MANUAL_CHECKS}."
             ) from None
         raise HTTPException(422, "Invalid scan, selection or instrument alias.") from None
 
 
-def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
+def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     authority = f"{HOST}:{port}"
     auth = f"Bearer {token}".encode()
@@ -95,7 +95,8 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
             values = headers.getlist("authorization")
             if len(values) != 1 or not secrets.compare_digest(values[0].encode("latin1"), auth):
                 return JSONResponse(
-                    {"detail": "Open the private link from the admin launcher."}, status_code=401
+                    {"detail": "Open the private dashboard link from the host console."},
+                    status_code=401,
                 )
         response = await call_next(request)
         response.headers.update(
@@ -114,6 +115,31 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
             return await asyncio.to_thread(operation, *args)
         except OSError:
             raise HTTPException(500, "Cannot access config.yaml. Check host permissions.") from None
+
+    @app.get("/api/server")
+    async def status():
+        if state is None:
+            return {"phase": "standalone"}
+        return state.dashboard.snapshot()
+
+    @app.post("/api/server/invite")
+    async def invite():
+        if state is None or not state.dashboard.address:
+            raise HTTPException(409, "Wait for the render server to start.")
+        return {"url": state.dashboard.address + state.access.invite()}
+
+    @app.post("/api/server/parallel")
+    async def load_limit(request: Request):
+        limit = await payload(request, LoadLimit)
+        return await run(library.set_parallel_loads, limit.parallel_loads)
+
+    @app.post("/api/server/load")
+    async def load(request: Request):
+        if state is None or not state.dashboard.address:
+            raise HTTPException(409, "Wait for the render server to start.")
+        selection = await payload(request, LoadSelection)
+        await load_instruments(state, selection.aliases)
+        return state.dashboard.snapshot()
 
     @app.post("/api/scan")
     async def scan(request: Request):
@@ -157,6 +183,10 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
     def js():
         return FileResponse(UI / "admin.js", media_type="text/javascript")
 
+    @app.get("/server.js")
+    def server_script():
+        return FileResponse(UI / "server.js", media_type="text/javascript")
+
     @app.get("/plugin_filters.js")
     def filters():
         return FileResponse(UI / "plugin_filters.js", media_type="text/javascript")
@@ -166,46 +196,3 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
         return FileResponse(UI / "plugin_catalog.js", media_type="text/javascript")
 
     return app
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8766, help="Use 0 for an available local port")
-    parser.add_argument("--no-browser", action="store_true", help="Print a private link instead")
-    args = parser.parse_args()
-    if not 0 <= args.port <= 65535:
-        parser.error("Port must be between 0 and 65535")
-    os.environ.pop("DAW_API_TOKEN", None)
-    token = secrets.token_urlsafe(32)
-    with socket.socket() as sock:
-        try:
-            sock.bind((HOST, args.port))
-        except OSError as exc:
-            parser.error(f"Could not start the dashboard. Try --port 0. {exc}")
-        port = sock.getsockname()[1]
-        sock.listen()
-        # URL fragments never reach the server or its logs. A new token is
-        # generated for each run and is unrelated to the VM's render credential.
-        url = f"http://{HOST}:{port}/#{token}"
-        app = create_admin(token, port, Whitelist())
-        config = uvicorn.Config(
-            app,
-            host=HOST,
-            port=port,
-            proxy_headers=False,
-            access_log=False,
-            limit_concurrency=16,
-            ws="none",
-        )
-
-        def launch():
-            if args.no_browser or not webbrowser.open(url):
-                print(f"Private admin link (do not share)  {url}", flush=True)
-
-        threading.Thread(target=launch, daemon=True).start()
-        with suppress(KeyboardInterrupt):
-            uvicorn.Server(config).run(sockets=[sock])
-
-
-if __name__ == "__main__":
-    main()

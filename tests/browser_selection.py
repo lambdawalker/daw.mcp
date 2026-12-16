@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import uvicorn
@@ -17,6 +18,8 @@ from fastapi import HTTPException
 from playwright.sync_api import expect, sync_playwright
 
 from admin import HOST, create_admin
+from host_status import HostStatus
+from tests.fixtures import settings
 from whitelist import Whitelist
 
 
@@ -60,7 +63,7 @@ class BrowserTest(unittest.TestCase):
         port = sock.getsockname()[1]
         sock.listen()
         cls.url = f"http://{HOST}:{port}/#{token}"
-        app = create_admin(token, port, cls.library)
+        app = create_admin(token, port, cls.library, getattr(cls, "host", None))
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", proxy_headers=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
@@ -69,6 +72,63 @@ class BrowserTest(unittest.TestCase):
         pw = cls.enterClassContext(sync_playwright())
         cls.browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         cls.addClassCleanup(cls.browser.close)
+
+
+class ServerPageTest(BrowserTest):
+    make_library = Mock
+
+    def test_on_demand_activity_and_library_tabs(self):
+        self.library.scan.return_value = catalog()
+        monitor = self.host.dashboard
+        page = self.browser.new_page(viewport={"width": 1280, "height": 850})
+        self.addCleanup(page.close)
+        errors = []
+        page.on("pageerror", lambda err: errors.append(err))
+        page.goto(self.url)
+        expect(page.locator("#serverView")).to_be_visible()
+        expect(page.locator("#instrumentLoads button")).to_have_count(2)
+        expect(page.locator("#loadTitle")).to_have_text("0 of 2 instruments loaded")
+        started, release = threading.Event(), threading.Event()
+
+        async def load(state, aliases):
+            import asyncio
+
+            self.assertEqual(aliases, ["piano"])
+            monitor.update("piano", "queued", "")
+            monitor.update("piano", "loading", "")
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+            monitor.update("piano", "ready", "")
+
+        with patch("admin.load_instruments", side_effect=load):
+            page.get_by_role("button", name="Load piano", exact=True).click()
+            try:
+                self.assertTrue(started.wait(2))
+                expect(page.locator("#serverPhase")).to_have_text("Loading")
+                expect(page.locator("#loadBar")).to_be_visible()
+                page.locator("#toLibrary").click()
+                page.locator("#query").fill("Keys 02")
+            finally:
+                release.set()
+            page.locator("#toServer").click()
+            expect(page.locator("#loadTitle")).to_have_text("1 of 2 instruments loaded")
+            expect(page.locator("#loadPercent")).to_have_text("100%")
+        page.locator('[data-load="ready"]').click()
+        expect(page.locator("#instrumentLoads li")).to_have_count(1)
+        page.locator("#toLibrary").click()
+        expect(page.locator("#query")).to_have_value("Keys 02")
+        page.locator("#toServer").click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertFalse(errors)
+
+    @classmethod
+    def setUpClass(cls):
+        monitor = HostStatus()
+        monitor.address = "http://127.0.0.1:8765"
+        monitor.begin(settings())
+        cls.host = SimpleNamespace(dashboard=monitor)
+        super().setUpClass()
 
 
 class SelectionTest(BrowserTest):

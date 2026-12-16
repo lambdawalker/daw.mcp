@@ -9,6 +9,7 @@
   <script src="/plugin_catalog.js" defer></script>
   <script src="/plugin_filters.js" defer></script>
   <script src="/admin.js" defer></script>
+  <script src="/server.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -35,12 +36,76 @@
     <div class="wrap brand">
       <svg class="logo" aria-hidden="true"><use href="#wave"/></svg>
       <strong>daw.mcp</strong>
-      <span class="section">Host admin</span>
+      <nav class="host-tabs" aria-label="Host" hidden>
+        <button id="toServer" aria-controls="serverView" aria-pressed="true"><i id="hostLight"></i>Server</button>
+        <button id="toLibrary" aria-controls="libraryView" aria-pressed="false">Plugin library</button>
+      </nav>
       <span id="audio"></span>
       <span class="local"><svg><use href="#shield"/></svg>Local only</span>
     </div>
   </header>
-  <main class="wrap">
+  <main id="serverView" class="wrap" hidden>
+    <div class="title">
+      <div>
+        <div class="server-heading"><h1>Render server</h1><span id="serverPhase" class="status" role="status">Starting</span></div>
+        <code id="serverAddress">Waiting for the render API…</code>
+      </div>
+      <div class="actions">
+        <button id="retryLoads" hidden><svg><use href="#refresh"/></svg>Retry failed</button>
+        <button id="copyInvite" class="primary" disabled title="Creates a one-use link and replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
+      </div>
+    </div>
+    <p id="serverNotice" role="status" hidden></p>
+    <div class="server-grid">
+      <section class="panel startup" aria-label="Instrument loading">
+        <div class="load-summary">
+          <div class="line"><h2 id="loadTitle">Preparing instruments</h2>
+            <span class="elapsed"><svg><use href="#clock"/></svg><span id="startupTime"></span></span></div>
+          <p id="onDemandHint">Instruments load on first use and stay in memory. Use Load to prepare one now.</p>
+          <div class="load-track" hidden>
+            <progress id="loadBar" value="0" max="1" aria-label="Instrument loading progress"></progress>
+            <strong id="loadPercent">0%</strong>
+          </div>
+        </div>
+        <nav id="loadFilters" aria-label="Filter instrument status">
+          <button data-load="all" aria-pressed="true">All <span>0</span></button>
+          <button data-load="loading">Loading <span>0</span></button>
+          <button data-load="idle">Idle <span>0</span></button>
+          <button data-load="queued">Queued <span>0</span></button>
+          <button data-load="ready">Ready <span>0</span></button>
+          <button data-load="failed">Failed <span>0</span></button>
+        </nav>
+        <div id="loadList">
+          <ul id="instrumentLoads" aria-label="Instrument status"></ul>
+          <div id="noLoads" class="empty" hidden>
+            <svg><use href="#instrument"/></svg><h2></h2><p></p>
+            <button id="choosePlugins">Open plugin library<svg><use href="#arrow"/></svg></button>
+          </div>
+        </div>
+      </section>
+      <div class="host-tools">
+        <section class="panel loading-options">
+          <div class="line"><label for="parallelLoads">Parallel loads</label><select id="parallelLoads" disabled></select></div>
+          <p id="loadHint"></p>
+        </section>
+        <section class="panel runtime" aria-label="Render activity">
+          <div class="detail-heading"><h2>Render activity</h2><span id="renderState" class="status">Idle</span></div>
+          <div id="activeRender" hidden><svg><use href="#wave"/></svg><strong></strong><span></span></div>
+          <div class="empty" id="noActivity">
+            <svg><use href="#wave"/></svg><h2>Waiting for requests</h2>
+            <p>New sessions, instrument lookups and renders will appear here.</p>
+          </div>
+          <ul id="requests" aria-label="Recent API requests"></ul>
+        </section>
+      </div>
+    </div>
+    <dialog id="inviteDialog" aria-labelledby="inviteHeading">
+      <div class="line"><h2 id="inviteHeading">AI invitation</h2><button data-close aria-label="Close"><svg><use href="#close"/></svg></button></div>
+      <p>Copy this private URL to a trusted AI. It works once within 15 minutes.</p>
+      <input id="inviteUrl" readonly aria-label="One-use AI link">
+    </dialog>
+  </main>
+  <main id="libraryView" class="wrap">
     <div class="title">
       <div>
         <h1>Plugin library</h1>

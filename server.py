@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,9 +21,11 @@ from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 import ai_session
+from host_status import ActivityLog, HostStatus
 from midi import InvalidRender
-from models import CONFIG_FILE, RenderOptions, Settings, config_stamp, read_config
-from worker import RenderWorker, WorkerUnavailable
+from models import CONFIG_FILE, LoadSelection, RenderOptions, Settings, config_stamp, read_config
+from render_pool import RenderPool
+from worker import WorkerUnavailable
 
 AIRLOCK = Path(r"C:\MIDIAirlock\renders")
 MAX_CONFIG = 64 * 1024
@@ -36,38 +38,74 @@ async def lifespan(app: FastAPI):
     token = os.environ.get("DAW_API_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise RuntimeError("Set DAW_API_TOKEN to a random URL-safe token of at least 32 characters")
-    app.state.access = ai_session.AgentAccess(token)
-    app.state.settings = read_config()
-    app.state.lock = asyncio.Lock()
-    worker = await asyncio.to_thread(RenderWorker, app.state.settings)
-    app.state.worker = worker
+    state = app.state
+    state.access = ai_session.AgentAccess(token)
+    state.monitor = getattr(state, "dashboard", None) or HostStatus()
+    state.lock = asyncio.Lock()
+    state.invalid = False
+    try:
+        state.settings = read_config()
+        state.watch = state.settings._source_stamp is not None
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        if not hasattr(state, "dashboard"):
+            raise
+        state.settings = Settings(instruments={})
+        state.watch = True
+        state.invalid = not isinstance(exc, FileNotFoundError)
+    state.monitor.begin(state.settings)
+    state.worker = RenderPool(state.settings, state.monitor.update)
+    state.monitor.finish("Fix config.yaml to enable rendering." if state.invalid else "")
+    watcher = asyncio.create_task(watch_config(state)) if hasattr(state, "dashboard") else None
     try:
         yield
     finally:
-        await asyncio.to_thread(app.state.worker.close)
+        if watcher:
+            watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher
+        await asyncio.to_thread(state.worker.close)
 
 
-async def authorize(request: Request):
-    request.app.state.access.authorize(ai_session.credential(request))
-
-    # Check local changes before admitting a new render or exposing a catalog.
-    # A bad edit must never leave a revoked alias accessible to the agent.
-    state = request.app.state
+async def refresh(state):
+    """Share the live whitelist between the dashboard and every authenticated request."""
     try:
-        stamp = state.settings._source_stamp
-        if stamp is None or stamp == config_stamp(CONFIG_FILE.stat()):
+        if not state.watch:
+            return
+        try:
+            stamp = config_stamp(CONFIG_FILE.stat())
+        except FileNotFoundError:
+            if state.settings._source_stamp is None and not state.invalid:
+                return
+            raise
+        if stamp == state.settings._source_stamp and not state.invalid:
             return
         if state.lock.locked():
             raise HTTPException(429, "Configuration change pending", headers={"Retry-After": "1"})
         async with state.lock:
             settings = read_config()
-            if state.worker.alive:
-                await asyncio.to_thread(state.worker.configure, settings)
-            else:
-                state.worker = await asyncio.to_thread(RenderWorker, settings)
+            state.monitor.begin(settings)
+            await asyncio.to_thread(state.worker.configure, settings)
             state.settings = settings
+            state.invalid = False
+            state.monitor.finish()
     except (ValueError, OSError, EOFError, yaml.YAMLError, WorkerUnavailable):
+        state.invalid = True
+        state.monitor.finish("Cannot read config.yaml. Fix the configuration to resume rendering.")
         raise HTTPException(503, "Host configuration unavailable") from None
+
+
+async def watch_config(state):
+    while True:
+        await asyncio.sleep(1)
+        with suppress(HTTPException):
+            await refresh(state)
+
+
+async def authorize(request: Request):
+    state = request.app.state
+    state.access.authorize(ai_session.credential(request))
+    # A revoked alias must not be accessible while the worker is being updated.
+    await refresh(state)
 
 
 async def admit(request: Request):
@@ -87,6 +125,7 @@ app = FastAPI(
     openapi_url=None,
     redirect_slashes=False,
 )
+app.add_middleware(ActivityLog)
 app.include_router(ai_session.router)
 render_api = APIRouter(dependencies=[Depends(authorize)])
 
@@ -103,12 +142,19 @@ def launcher_app() -> FastAPI:
 @render_api.get("/health")
 async def health(request: Request):
     worker = request.app.state.worker
-    loaded = [key for key, info in worker.catalog.items() if info["loaded"]] if worker.alive else []
-    status = "ok" if len(loaded) == len(worker.catalog) else "degraded"
+    catalog = worker.catalog
+    loaded = [key for key, info in catalog.items() if info["loaded"]] if worker.alive else []
+    available = (
+        [key for key, info in catalog.items() if info.get("status") != "failed"]
+        if worker.alive
+        else []
+    )
+    status = "ok" if len(available) == len(catalog) else "degraded"
     return {
-        "status": status if loaded else "unavailable",
+        "status": status if available else "unavailable",
         "sample_rate": request.app.state.settings.sample_rate,
         "loaded_instruments": loaded,
+        "available_instruments": available,
     }
 
 
@@ -118,6 +164,38 @@ async def instruments(request: Request):
     if not worker.alive:
         return {alias: {"loaded": False, "parameters": {}} for alias in worker.catalog}
     return worker.catalog
+
+
+async def load_instruments(state, aliases):
+    # Called by both the private dashboard and the authenticated renderer.
+    await refresh(state)
+    if state.lock.locked():
+        raise HTTPException(429, "Renderer busy", headers={"Retry-After": "1"})
+    async with state.lock:
+        try:
+            return await asyncio.to_thread(state.worker.load, aliases)
+        except InvalidRender as exc:
+            raise HTTPException(422, str(exc)) from None
+        except TimeoutError:
+            raise HTTPException(504, "Instrument loading timed out") from None
+        except WorkerUnavailable:
+            raise HTTPException(503, "Instrument unavailable. Check the dashboard.") from None
+
+
+@render_api.post("/instruments/load")
+async def load(request: Request):
+    if (
+        request.query_params
+        or request.headers.get("content-type", "").split(";")[0] != "application/json"
+    ):
+        raise HTTPException(400, "Send a JSON body containing aliases")
+    try:
+        selection = LoadSelection.model_validate(
+            json_object((await bounded_body(request, 8192)).decode())
+        )
+    except (ValueError, RecursionError):
+        raise HTTPException(422, "Specify a list of instrument aliases") from None
+    return await load_instruments(request.app.state, selection.aliases)
 
 
 async def bounded_body(request: Request, limit: int) -> bytearray:
@@ -245,6 +323,7 @@ async def render(request: Request):
     ):
         raise HTTPException(403, "Airlock saves disabled")
     try:
+        request.app.state.monitor.render_started(p.instrument_id for p in options.parts().values())
         wav, metrics = await asyncio.to_thread(worker.render, data, options)
     except InvalidRender as exc:
         raise HTTPException(422, str(exc)) from None
@@ -252,6 +331,8 @@ async def render(request: Request):
         raise HTTPException(504, "Render timed out") from None
     except WorkerUnavailable:
         raise HTTPException(503, "Renderer or instrument unavailable") from None
+    finally:
+        request.app.state.monitor.render_finished()
 
     if options.response_mode == "json":
         try:
