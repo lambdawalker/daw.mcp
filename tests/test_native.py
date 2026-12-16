@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 import wave
+from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -22,10 +23,10 @@ from urllib.parse import urlsplit
 from fastapi.testclient import TestClient
 
 import server
+from host_network import listener_url, private_address, public_url
 from instruments import open_instrument
 from models import Instrument, RenderOptions, Settings
 from render_pool import RenderPool
-from run_server import listener_url
 from tests.fixtures import ensemble, melody, smf
 from worker import RenderWorker, WorkerUnavailable
 
@@ -149,12 +150,54 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(
             listener_url("midi-host.internal", 8770, True), "https://midi-host.internal:8770"
         )
-        self.assertEqual(listener_url("0.0.0.0", 8765, False), "http://127.0.0.1:8765")
-        self.assertEqual(listener_url("::", 8765, False), "http://[::1]:8765")
+        with patch("host_network.private_address", side_effect=["192.168.2.5", "fd00::5", None]):
+            self.assertEqual(listener_url("0.0.0.0", 8765, False), "http://192.168.2.5:8765")
+            self.assertEqual(listener_url("::", 8765, False), "http://[fd00::5]:8765")
+            self.assertEqual(listener_url("0.0.0.0", 8765, False), "")
+        for host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"):
+            self.assertEqual(listener_url(host, 8765, False), "")
         self.assertEqual(listener_url("2001:db8::1", 8765, True), "https://[2001:db8::1]:8765")
+
+    def test_private_address_ignores_non_lan_and_unbound_addresses(self):
+        choices = ["127.0.0.1", "0.0.0.0", "203.0.113.1", "169.254.1.2", "10.0.0.3", "192.168.1.8"]
+        with (
+            patch("host_network._candidates", return_value=choices),
+            patch("socket.socket") as sock,
+        ):
+            probe = sock.return_value.__enter__.return_value
+            probe.bind.side_effect = [OSError(), None]
+            self.assertEqual(private_address(), "192.168.1.8")
+            self.assertEqual(probe.bind.call_count, 2)
+
+    def test_public_url_validation(self):
+        import click
+
+        self.assertEqual(public_url("https://host.test:9443/vst/"), "https://host.test:9443/vst")
+        for value in (
+            "http://127.1",
+            "http://localhost.",
+            "http://[::1]",
+            "http://0.0.0.0",
+            "http://[::]",
+            "http://[::ffff:127.0.0.1]",
+            "http://foo.localhost",
+            "file:///data",
+            "https://host.test/ai",
+            "https://u:p@host.test",
+            "http://host.test/?key=value",
+            "https://host.test/#token=value",
+        ):
+            with self.subTest(value=value), self.assertRaises(click.BadParameter):
+                public_url(value)
 
     def test_launcher_prints_generated_token_once(self):
         self.launch(None)
+
+    def test_default_launcher_connects_via_private_adapter(self):
+        lan = private_address()
+        if not lan:
+            self.skipTest("No private IPv4 adapter on this runner")
+        self.launch(None, lan)
 
     def test_launcher_handles_empty_token(self):
         self.launch("")
@@ -171,7 +214,7 @@ class LauncherTest(unittest.TestCase):
                 self.fail("Invalid token was accepted")
             output.assert_not_called()
 
-    def launch(self, configured: str | None):
+    def launch(self, configured: str | None, lan: str | None = None):
         # Never start a test with the operator's config, patches or virtualenv.
         root = Path(__file__).resolve().parents[1]
         project = Path(self.enterContext(tempfile.TemporaryDirectory())) / "host with spaces"
@@ -189,8 +232,9 @@ class LauncherTest(unittest.TestCase):
         config = json.dumps({"instruments": instruments})
         (project / "config.yaml").write_text(config, encoding="utf-8")
 
+        # The gateway cases forward to a fixed local port. Test LAN discovery with --port 0.
         port = 0
-        if configured:
+        if not lan:
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", 0))
                 port = probe.getsockname()[1]
@@ -202,7 +246,8 @@ class LauncherTest(unittest.TestCase):
             env["DAW_API_TOKEN"] = configured
         env.pop("UV_PROJECT_ENVIRONMENT", None)
         env.pop("VIRTUAL_ENV", None)
-        requests = 6 if instruments else 5
+        env.pop("DAW_PUBLIC_URL", None)
+        requests = 7 if instruments else 6
         command = [
             str(project / script),
             "--port",
@@ -213,6 +258,13 @@ class LauncherTest(unittest.TestCase):
             "--limit-max-requests",
             str(requests),
         ]
+        gateway = "https://audio.example.test:9443/midi"
+        if not lan:
+            command.extend(["--host", "127.0.0.1"])
+            env["DAW_PUBLIC_URL"] = gateway
+            if configured:
+                env["DAW_PUBLIC_URL"] = "https://superseded.example.test"
+                command.extend(["--public-url", gateway + "/"])
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
         # Keep the temporary credential out of the test runner's console.
@@ -225,9 +277,7 @@ class LauncherTest(unittest.TestCase):
             deadline = time.monotonic() + 45
             while process.poll() is None and time.monotonic() < deadline:
                 stdout = output.read_bytes()
-                url = re.search(
-                    rb"(?m)^http://127\.0\.0\.1:\d+/ai#token=[A-Za-z0-9_-]{43}\r?$", stdout
-                )
+                url = re.search(rb"(?m)^https?://\S+/ai#token=[A-Za-z0-9_-]{43}\r?$", stdout)
                 if url:
                     break
                 time.sleep(0.1)
@@ -237,8 +287,9 @@ class LauncherTest(unittest.TestCase):
             self.assertTrue(b"trusted AI" in stdout)
             link = urlsplit(url[0].decode().strip())
             self.assertGreater(link.port, 0)
-            if port:
-                self.assertEqual(link.port, port)
+            base = f"http://{lan}:{link.port}" if lan else gateway
+            self.assertTrue(link.geturl().startswith(base + "/ai#token="))
+            port = port or link.port
             if token is None:
                 match = re.search(rb"(?m)^DAW_API_TOKEN=([A-Za-z0-9_-]{43})\r?$", stdout)
                 self.assertIsNotNone(match)
@@ -248,7 +299,8 @@ class LauncherTest(unittest.TestCase):
                 next(line for line in stdout.decode().splitlines() if "/#" in line).split()[-1]
             )
             self.assertEqual(private.hostname, "127.0.0.1")
-            self.assertNotEqual(private.port, link.port)
+            if not lan:
+                self.assertNotEqual(private.port, port)
             admin = HTTPConnection(private.hostname, private.port, timeout=10)
             try:
                 for key, code in [(token, 401), (invite, 401), (private.fragment, 200)]:
@@ -257,13 +309,13 @@ class LauncherTest(unittest.TestCase):
                     self.assertEqual(response.status, code)
                     data = json.load(response)
                 self.assertEqual(data["phase"], "ready" if instruments else "empty")
-                self.assertEqual(data["address"], f"http://127.0.0.1:{link.port}")
+                self.assertEqual(data["address"], base)
                 self.assertEqual([item["alias"] for item in data["items"]], list(instruments))
             finally:
                 admin.close()
-            client = HTTPConnection(link.hostname, link.port, timeout=10)
+            client = HTTPConnection(lan or "127.0.0.1", port, timeout=10)
             try:
-                client.request("GET", link.path)
+                client.request("GET", "/ai")
                 prompt = client.getresponse()
                 self.assertEqual(prompt.status, 200)
                 self.assertIn(b"POST /session", prompt.read())
@@ -271,6 +323,24 @@ class LauncherTest(unittest.TestCase):
                 response = client.getresponse()
                 self.assertEqual(response.status, 201)
                 session = json.load(response)["access_token"]
+                with closing(
+                    HTTPConnection(private.hostname, private.port, timeout=10)
+                ) as dashboard:
+                    dashboard.request(
+                        "POST",
+                        "/api/server/invite",
+                        headers={"Authorization": f"Bearer {private.fragment}"},
+                    )
+                    response = dashboard.getresponse()
+                    self.assertEqual(response.status, 200)
+                    replacement = json.load(response)["url"]
+                self.assertTrue(replacement.startswith(base + "/ai#token="))
+                key = replacement.split("#token=")[1]
+                self.assertNotEqual(invite, key)
+                client.request("POST", "/session", headers={"Authorization": f"Bearer {key}"})
+                response = client.getresponse()
+                self.assertEqual(response.status, 201)
+                response.read()
                 for key in (token, session):
                     client.request("GET", "/health", headers={"Authorization": f"Bearer {key}"})
                     response = client.getresponse()

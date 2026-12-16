@@ -77,6 +77,31 @@ class BrowserTest(unittest.TestCase):
 class ServerPageTest(BrowserTest):
     make_library = Mock
 
+    def test_copy_uses_remote_address_and_disables_without_a_route(self):
+        self.library.scan.return_value = catalog()
+        monitor = self.host.dashboard
+        page = self.browser.new_page(viewport={"width": 390, "height": 844})
+        self.addCleanup(page.close)
+        page.add_init_script(
+            "Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => {"
+            " window.copied = text; }}});"
+        )
+        page.goto(self.url)
+        expect(page.locator("#serverAddress")).to_have_text(monitor.address)
+        page.locator("#copyInvite").click()
+        page.wait_for_function("Boolean(window.copied)")
+        self.assertEqual(page.evaluate("window.copied"), monitor.address + "/ai#token=test")
+        with (
+            patch.object(monitor, "address", ""),
+            patch.object(
+                monitor, "invite_error", "No remote AI link. Restart with --host <LAN IP>."
+            ),
+        ):
+            expect(page.locator("#copyInvite")).to_be_disabled()
+            expect(page.locator("#serverAddress")).to_have_text(monitor.invite_error)
+            expect(page.locator("#instrumentLoads button").first).to_be_enabled()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
     def test_on_demand_activity_and_library_tabs(self):
         self.library.scan.return_value = catalog()
         monitor = self.host.dashboard
@@ -125,9 +150,9 @@ class ServerPageTest(BrowserTest):
     @classmethod
     def setUpClass(cls):
         monitor = HostStatus()
-        monitor.address = "http://127.0.0.1:8765"
+        monitor.address = "http://192.168.1.23:8765"
         monitor.begin(settings())
-        cls.host = SimpleNamespace(dashboard=monitor)
+        cls.host = SimpleNamespace(dashboard=monitor, access=Mock(invite=lambda: "/ai#token=test"))
         super().setUpClass()
 
 

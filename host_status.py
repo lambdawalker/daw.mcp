@@ -22,6 +22,11 @@ class HostStatus:
         self._batch = set()
         self._started = self._finished = 0
         self.address = ""
+        self.invite_error = ""
+
+    @property
+    def listening(self):
+        return bool(self.address or self.invite_error)
 
     def begin(self, settings: Settings):
         with self._lock:
@@ -91,7 +96,7 @@ class HostStatus:
             pending = sum(i["status"] in ("loading", "queued") for i in items)
             if self._error:
                 phase = "error"
-            elif not self.address:
+            elif not self.listening:
                 phase = "starting"
             elif pending:
                 phase = "loading"
@@ -104,6 +109,7 @@ class HostStatus:
             return {
                 "phase": phase,
                 "address": self.address,
+                "invite_error": self.invite_error,
                 "error": self._error,
                 "seconds": round((self._finished or now) - self._started, 1) if self._batch else 0,
                 "total": len(self._batch),

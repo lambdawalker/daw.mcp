@@ -124,8 +124,10 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
 
     @app.post("/api/server/invite")
     async def invite():
-        if state is None or not state.dashboard.address:
+        if state is None or not state.dashboard.listening:
             raise HTTPException(409, "Wait for the render server to start.")
+        if state.dashboard.invite_error:
+            raise HTTPException(409, state.dashboard.invite_error)
         return {"url": state.dashboard.address + state.access.invite()}
 
     @app.post("/api/server/parallel")
@@ -135,7 +137,7 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
 
     @app.post("/api/server/load")
     async def load(request: Request):
-        if state is None or not state.dashboard.address:
+        if state is None or not state.dashboard.listening:
             raise HTTPException(409, "Wait for the render server to start.")
         selection = await payload(request, LoadSelection)
         await load_instruments(state, selection.aliases)

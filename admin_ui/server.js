@@ -77,7 +77,7 @@
       if (item.status === "loading") list.children[i].lastElementChild.textContent = elapsed(item.seconds);
     });
     for (const button of list.querySelectorAll("button")) {
-      button.disabled = !view.address || phase === "error" || phase === "offline";
+      button.disabled = ["starting", "error", "offline"].includes(phase);
     }
     $("#noLoads").hidden = rows.length > 0;
     $("#noLoads h2").textContent = items.length ? "No matching instruments" :
@@ -140,10 +140,10 @@
     view = data;
     $("#serverPhase").textContent = labels[phase];
     $("#serverPhase").dataset.phase = $("#hostLight").dataset.phase = phase;
-    $("#serverAddress").textContent = address || "Waiting for the render API…";
+    $("#serverAddress").textContent = address || data.invite_error || "Waiting for the render API…";
     $("#copyInvite").disabled = !address || copying || phase === "error";
     $("#retryLoads").hidden = phase !== "degraded";
-    $("#retryLoads").disabled = !address || Boolean(data.active);
+    $("#retryLoads").disabled = Boolean(data.active);
     $("#loadHint").textContent = "Auto uses 60% of " + limits.cores + " available CPU cores. Choose a lower limit for large sample libraries.";
     drawLoads();
     drawActivity(data);
