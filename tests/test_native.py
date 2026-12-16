@@ -5,9 +5,15 @@ import io
 import json
 import os
 import secrets
+import shutil
+import signal
+import socket
+import subprocess
 import tempfile
+import time
 import unittest
 import wave
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,3 +108,55 @@ class NativeTest(unittest.TestCase):
         self.assertFalse(worker._process.is_alive())
         with self.assertRaises(WorkerUnavailable):
             worker.render(*job)
+
+    def test_platform_launcher_from_another_directory(self):
+        # Never start a test with the operator's config, patches or virtualenv.
+        root = Path(__file__).resolve().parents[1]
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())) / "host with spaces"
+        project.mkdir()
+        script = "run-server.bat" if os.name == "nt" else "run-server.sh"
+        for name in (script, ".python-version", "pyproject.toml", "uv.lock", "README.md"):
+            shutil.copy(root / name, project)
+        for source in root.glob("*.py"):
+            shutil.copy(source, project)
+        vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
+        config = {"instruments": {"piano": {"vst3": vst, "plugin_name": "mda Piano"}}}
+        (project / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        token = secrets.token_urlsafe(32)
+        env = dict(os.environ, DAW_API_TOKEN=token)
+        env.pop("UV_PROJECT_ENVIRONMENT", None)
+        env.pop("VIRTUAL_ENV", None)
+        command = [str(project / script), "--port", str(port), "--limit-max-requests", "1"]
+        if os.name == "nt":
+            command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
+        process = subprocess.Popen(
+            command, cwd=project.parent, env=env, start_new_session=os.name != "nt"
+        )
+        try:
+            deadline = time.monotonic() + 45
+            while process.poll() is None and time.monotonic() < deadline:
+                client = HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    client.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response)["loaded_instruments"], ["piano"])
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+                finally:
+                    client.close()
+            else:
+                self.fail(f"Launcher failed to start (exit code {process.poll()})")
+            self.assertEqual(process.wait(timeout=15), 0)
+        finally:
+            if process.poll() is None:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
+                else:
+                    os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=10)

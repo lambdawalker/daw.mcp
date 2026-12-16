@@ -19,8 +19,17 @@ Edit `config.yaml` before starting. Remove unused aliases and set exact local `v
 
 ```powershell
 $env:DAW_API_TOKEN = uv run --locked --no-dev python -c "import secrets; print(secrets.token_urlsafe(32))"
-uv run --locked --no-dev uvicorn server:app --host 127.0.0.1 --port 8765 --workers 1 --no-proxy-headers --limit-concurrency 16
+.\run-server.bat
 ```
+
+From a POSIX shell, use the same configured checkout and run the following commands.
+
+```sh
+export DAW_API_TOKEN="$(uv run --locked --no-dev python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+./run-server.sh
+```
+
+Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8766`. If you already have `DAW_API_TOKEN` set, skip token generation. Stop the server with Ctrl+C.
 
 All endpoints require `Authorization: Bearer <token>`. Provision the same token securely in the agent's environment. The example generates a new token each run. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
 
