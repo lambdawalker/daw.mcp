@@ -1,0 +1,158 @@
+import base64
+import io
+import json
+import os
+import secrets
+import tempfile
+import threading
+import unittest
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+from fastapi.testclient import TestClient
+
+import server
+from audio_engine import AudioEngine
+from tests.fixtures import Synth, ensemble, settings
+from worker import WorkerUnavailable
+
+
+class ApiTest(unittest.TestCase):
+    def setUp(self):
+        token = secrets.token_urlsafe(32)
+        self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=token))
+        self.airlock = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "renders"
+        self.enterContext(patch.object(server, "AIRLOCK", self.airlock))
+        self.settings = settings(max_midi_bytes=512, bit_depth=16, max_saved_files=1)
+        with patch("audio_engine.open_instrument", side_effect=[Synth(), Synth()]):
+            engine = AudioEngine(self.settings)
+        self.worker = Mock(
+            alive=True, catalog=engine.catalog(), render=Mock(side_effect=engine.render)
+        )
+        self.enterContext(patch.object(server, "read_config", return_value=self.settings))
+        self.enterContext(patch.object(server, "RenderWorker", return_value=self.worker))
+        self.client = self.enterContext(
+            TestClient(server.app, headers={"Authorization": f"Bearer {token}"})
+        )
+        self.data = ensemble()
+        self.body = {"midi_base64": base64.b64encode(self.data).decode(), "instrument_id": "piano"}
+
+    def test_authentication_and_catalog(self):
+        for path in ("/health", "/instruments", "/render"):
+            response = self.client.request(
+                "POST" if path == "/render" else "GET",
+                path,
+                headers={"Authorization": "Bearer invalid"},
+            )
+            self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.client.get("/health").json()["loaded_instruments"], ["piano", "bass"])
+        response = self.client.get("/instruments")
+        self.assertEqual(response.json()["piano"]["parameters"]["dynamics"]["maximum"], 1)
+        self.assertNotIn("vst3", response.text)
+        self.worker.alive = False
+        self.assertEqual(self.client.get("/health").json()["status"], "unavailable")
+        self.assertFalse(self.client.get("/instruments").json()["bass"]["loaded"])
+
+    def test_multipart_stream_and_header(self):
+        response = self.client.post(
+            "/render",
+            files={"midi": ("../../chosen.wav", self.data, "audio/midi")},
+            data={
+                "config": json.dumps({"tracks": {"1": "piano", "2": "bass"}, "tail_seconds": 0.5})
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "audio/wav")
+        metrics = json.loads(response.headers["x-audio-metrics"])
+        self.assertEqual(metrics["duration_seconds"], 1.5)
+        self.assertFalse(self.airlock.exists())
+        with wave.open(io.BytesIO(response.content)) as audio:
+            self.assertEqual(audio.getsampwidth(), 2)
+            self.assertEqual(audio.getnframes(), metrics["frames"])
+            self.assertEqual(audio.getnchannels(), 2)
+
+    def test_airlock_uuid_quotas_and_disabled_saves(self):
+        body = {**self.body, "response_mode": "json"}
+        response = self.client.post("/render", json=body)
+        self.assertEqual(response.status_code, 200)
+        name = response.json()["filename"]
+        self.assertEqual(str(UUID(name[:-4])) + ".wav", name)
+        self.assertEqual((self.airlock / name).read_bytes()[:4], b"RIFF")
+        self.assertEqual(self.client.post("/render", json=body).status_code, 507)
+        self.settings.max_saved_files = 10
+        self.settings.max_saved_bytes = 1024
+        self.assertEqual(self.client.post("/render", json=body).status_code, 507)
+        self.settings.max_saved_bytes = 0
+        self.assertEqual(self.client.post("/render", json=body).status_code, 403)
+        self.assertEqual(len(list(self.airlock.iterdir())), 1)
+
+    def test_host_paths_rejected(self):
+        for name in ("filename", "output", "state", "preset", "vst3", "plugin_path"):
+            response = self.client.post("/render", json={**self.body, name: "C:/private"})
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("private", response.text)
+        self.assertEqual(self.client.post("/render?output=x", json=self.body).status_code, 400)
+        self.worker.render.assert_not_called()
+
+    def test_oversized_and_malformed_uploads(self):
+        def upload(data):
+            return self.client.post(
+                "/render", files={"midi": ("a.mid", data)}, data={"config": "{}"}
+            )
+
+        self.assertEqual(upload(bytes(513)).status_code, 413)
+        self.assertEqual(
+            self.client.post(
+                "/render", json={**self.body, "midi_base64": base64.b64encode(bytes(513)).decode()}
+            ).status_code,
+            413,
+        )
+        headers = {"content-type": "application/json"}
+        huge = self.client.post(
+            "/render", headers=headers, content=iter([b"a" * 40000, b"x" * 40000])
+        )
+        self.assertEqual(huge.status_code, 413)
+        for data in (b"[]", b'{"a":1,"a":2}', b'{"midi_base64":"!!!"}', b'{"midi_base64":1}'):
+            self.assertEqual(
+                self.client.post("/render", headers=headers, content=data).status_code, 400
+            )
+        self.assertEqual(self.client.post("/render", content=b"data").status_code, 415)
+        extra = self.client.post(
+            "/render", files={"midi": ("a.mid", self.data)}, data={"config": "{}", "path": "x"}
+        )
+        self.assertEqual(extra.status_code, 400)
+        self.worker.render.assert_not_called()
+        self.assertEqual(
+            self.client.post("/render", json={**self.body, "midi_base64": "eA=="}).status_code, 422
+        )
+
+    def test_no_concurrent_render_or_blocked_health(self):
+        busy, release = threading.Event(), threading.Event()
+        render = self.worker.render.side_effect
+
+        def stalled(*args):
+            busy.set()
+            release.wait(timeout=5)
+            return render(*args)
+
+        self.worker.render.side_effect = stalled
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.client.post, "/render", json=self.body)
+            try:
+                self.assertTrue(busy.wait(timeout=3))
+                self.assertEqual(self.client.get("/health").status_code, 200)
+                self.assertEqual(self.client.post("/render", json=self.body).status_code, 429)
+            finally:
+                release.set()
+            self.assertEqual(first.result().status_code, 200)
+        self.worker.render.assert_called_once()
+
+    def test_worker_errors_do_not_disclose_internal_information(self):
+        for error, code in [(TimeoutError, 504), (WorkerUnavailable, 503)]:
+            self.worker.render.side_effect = error("C:/private")
+            response = self.client.post("/render", json=self.body)
+            self.assertEqual(response.status_code, code)
+            self.assertNotIn("private", response.text)

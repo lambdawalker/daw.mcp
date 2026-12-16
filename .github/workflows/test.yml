@@ -1,0 +1,46 @@
+name: Windows VST3 tests
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    # Same-repository changes already run on push.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: "requirements*.txt"
+      - run: python -m pip install --only-binary=":all:" -r requirements-dev.txt
+      - run: python -m pip check
+      - run: ruff check .
+      - run: ruff format --check .
+      - name: Check out Steinberg VST3 SDK 3.8.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: steinbergmedia/vst3sdk
+          ref: 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
+          path: sdk
+          persist-credentials: false
+      - run: git -C sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
+      - name: Configure the sample plugins without installing them
+        run: >-
+          cmake -S sdk -B build -A x64
+          -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF
+          -DSMTG_RUN_VST_VALIDATOR=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF
+      - run: cmake --build build --config Release --target mda-vst3 --parallel 4
+      - run: python -m unittest discover -s tests -v
+        env:
+          MDA_VST3: build/VST3/Release/mda-vst3.vst3
