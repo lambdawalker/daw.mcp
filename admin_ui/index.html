@@ -49,12 +49,23 @@
       <div>
         <div class="server-heading"><h1>Render server</h1><span id="serverPhase" class="status" role="status">Starting</span></div>
         <code id="serverAddress">Waiting for the render API…</code>
+        <span id="serverAdapter" hidden></span>
       </div>
       <div class="actions">
         <button id="retryLoads" hidden><svg><use href="#refresh"/></svg>Retry failed</button>
+        <button id="checkNetwork" aria-expanded="false" aria-controls="networkHelp" hidden>Check connection</button>
         <button id="copyInvite" class="primary" disabled title="Creates a one-use link and replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
       </div>
     </div>
+    <section id="networkHelp" class="panel" aria-label="Check connection" hidden>
+      <h2>Open this address on the AI computer</h2>
+      <div class="line">
+        <code id="testAddress"></code>
+        <button id="copyTestAddress"><svg><use href="#copy"/></svg>Copy test URL</button>
+      </div>
+      <p>If you see the DAW instructions, the server is reachable. This test uses no token and leaves your invitation valid.</p>
+      <p>If the page won’t open, check that both computers can reach the same network, that your VPN allows LAN traffic and that the firewall permits the AI computer to reach the render port.</p>
+    </section>
     <p id="serverNotice" role="status" hidden></p>
     <div class="server-grid">
       <section class="panel startup" aria-label="Instrument loading">

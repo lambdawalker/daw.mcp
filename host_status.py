@@ -22,6 +22,7 @@ class HostStatus:
         self._batch = set()
         self._started = self._finished = 0
         self.address = ""
+        self.adapter = ""
         self.invite_error = ""
 
     @property
@@ -109,6 +110,7 @@ class HostStatus:
             return {
                 "phase": phase,
                 "address": self.address,
+                "adapter": self.adapter,
                 "invite_error": self.invite_error,
                 "error": self._error,
                 "seconds": round((self._finished or now) - self._started, 1) if self._batch else 0,

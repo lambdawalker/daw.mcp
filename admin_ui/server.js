@@ -141,6 +141,12 @@
     $("#serverPhase").textContent = labels[phase];
     $("#serverPhase").dataset.phase = $("#hostLight").dataset.phase = phase;
     $("#serverAddress").textContent = address || data.invite_error || "Waiting for the render API…";
+    $("#serverAdapter").hidden = !data.adapter;
+    $("#serverAdapter").textContent = data.adapter || "";
+    $("#checkNetwork").hidden = !address;
+    if (!address) setNetworkHelp(false);
+    const testUrl = address ? address + "/ai" : "";
+    if ($("#testAddress").textContent !== testUrl) $("#testAddress").textContent = testUrl;
     $("#copyInvite").disabled = !address || copying || phase === "error";
     $("#retryLoads").hidden = phase !== "degraded";
     $("#retryLoads").disabled = Boolean(data.active);
@@ -148,6 +154,21 @@
     drawLoads();
     drawActivity(data);
   }
+
+  function setNetworkHelp(open) {
+    $("#networkHelp").hidden = !open;
+    $("#checkNetwork").setAttribute("aria-expanded", open);
+  }
+  $("#checkNetwork").onclick = () => setNetworkHelp($("#networkHelp").hidden);
+  $("#copyTestAddress").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("#testAddress").textContent);
+      notice("Test URL copied. Open it on the AI computer.");
+    } catch {
+      window.getSelection().selectAllChildren($("#testAddress"));
+      notice("Copy the selected test URL and open it on the AI computer.");
+    }
+  };
 
   loads.onchange = async () => {
     loads.disabled = true;
