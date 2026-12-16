@@ -88,8 +88,15 @@ class ServerPageTest(BrowserTest):
         )
         page.goto(self.url)
         expect(page.locator("#serverAddress")).to_have_text(monitor.address)
+        expect(page.locator("#serverAdapter")).to_have_text("Wi-Fi")
+        page.locator("#checkNetwork").click()
+        expect(page.locator("#networkHelp")).to_be_visible()
+        page.locator("#copyTestAddress").click()
+        expect(page.locator("#serverNotice")).to_contain_text("Test URL copied")
+        self.assertEqual(page.evaluate("window.copied"), monitor.address + "/ai")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.locator("#copyInvite").click()
-        page.wait_for_function("Boolean(window.copied)")
+        expect(page.locator("#serverNotice")).to_contain_text("New AI link copied")
         self.assertEqual(page.evaluate("window.copied"), monitor.address + "/ai#token=test")
         with (
             patch.object(monitor, "address", ""),
@@ -98,6 +105,7 @@ class ServerPageTest(BrowserTest):
             ),
         ):
             expect(page.locator("#copyInvite")).to_be_disabled()
+            expect(page.locator("#networkHelp")).to_be_hidden()
             expect(page.locator("#serverAddress")).to_have_text(monitor.invite_error)
             expect(page.locator("#instrumentLoads button").first).to_be_enabled()
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
@@ -151,6 +159,7 @@ class ServerPageTest(BrowserTest):
     def setUpClass(cls):
         monitor = HostStatus()
         monitor.address = "http://192.168.1.23:8765"
+        monitor.adapter = "Wi-Fi"
         monitor.begin(settings())
         cls.host = SimpleNamespace(dashboard=monitor, access=Mock(invite=lambda: "/ai#token=test"))
         super().setUpClass()

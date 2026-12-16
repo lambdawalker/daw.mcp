@@ -361,6 +361,12 @@ li + li { margin-top: 8px; }
 .server-heading, .load-track, .elapsed, #activeRender { display: flex; align-items: center; gap: 12px; }
 #serverAddress, .elapsed, .load-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 #serverAddress { overflow-wrap: anywhere; }
+#serverAdapter { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+#serverAdapter::before { content: " · "; }
+#networkHelp { padding: 16px 20px; margin-bottom: 16px; }
+#networkHelp .line { margin: 8px 0; flex-wrap: wrap; }
+#networkHelp code { overflow-wrap: anywhere; color: var(--accent); user-select: all; }
+#networkHelp p { font-size: 13px; margin-top: 6px; }
 #serverNotice { padding: 10px 16px; border-radius: 7px; background: #19302b; color: var(--accent); margin-bottom: 16px; }
 #serverNotice.error { background: #372629; color: var(--danger); }
 .server-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(375px, 1fr); gap: 18px;

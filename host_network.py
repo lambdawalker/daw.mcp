@@ -1,11 +1,14 @@
 """Select the render listener and the address shared with a remote AI."""
 
+import os
 import socket
 from contextlib import suppress
 from ipaddress import IPv6Address, ip_address, ip_network
 
 import click
 from pydantic import HttpUrl
+
+from windows_network import Adapter, active_adapters
 
 _PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 
@@ -22,15 +25,45 @@ def _candidates(family):
             yield info[4][0]
 
 
-def private_address(family=socket.AF_INET) -> str | None:
-    """Choose one local private interface, ignoring stale hostname records."""
+def _available(host, family):
+    address = ip_address(host)
+    if any(address in network for network in _PRIVATE):
+        with suppress(OSError), socket.socket(family) as probe:
+            probe.bind((host, 0))
+            return True
+    return False
+
+
+def _windows_lan():
+    if os.name == "nt":
+        with suppress(OSError):
+            return active_adapters()
+    return []
+
+
+def private_adapters(family=socket.AF_INET) -> list[Adapter]:
+    """Prefer physical LANs even when a VPN owns the default route."""
+    if family == socket.AF_INET:
+        adapters = [a for a in _windows_lan() if _available(a.ip, family)]
+        if adapters:
+            return sorted(
+                adapters,
+                key=lambda a: (
+                    not (a.physical and a.lan),
+                    not a.lan,
+                    not a.gateway,
+                    a.metric,
+                ),
+            )
     for host in _candidates(family):
-        address = ip_address(host)
-        if any(address in network for network in _PRIVATE):
-            with suppress(OSError), socket.socket(family) as probe:
-                probe.bind((host, 0))
-                return host
-    return None
+        if _available(host, family):
+            return [Adapter(host)]
+    return []
+
+
+def private_address(family=socket.AF_INET) -> str | None:
+    adapters = private_adapters(family)
+    return adapters[0].ip if adapters else None
 
 
 def _remote(host: str) -> bool:

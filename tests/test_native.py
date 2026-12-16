@@ -23,11 +23,12 @@ from urllib.parse import urlsplit
 from fastapi.testclient import TestClient
 
 import server
-from host_network import listener_url, private_address, public_url
+from host_network import listener_url, private_adapters, private_address, public_url
 from instruments import open_instrument
 from models import Instrument, RenderOptions, Settings
 from render_pool import RenderPool
 from tests.fixtures import ensemble, melody, smf
+from windows_network import Adapter, active_adapters
 from worker import RenderWorker, WorkerUnavailable
 
 
@@ -161,6 +162,7 @@ class LauncherTest(unittest.TestCase):
     def test_private_address_ignores_non_lan_and_unbound_addresses(self):
         choices = ["127.0.0.1", "0.0.0.0", "203.0.113.1", "169.254.1.2", "10.0.0.3", "192.168.1.8"]
         with (
+            patch("host_network._windows_lan", return_value=[]),
             patch("host_network._candidates", return_value=choices),
             patch("socket.socket") as sock,
         ):
@@ -168,6 +170,33 @@ class LauncherTest(unittest.TestCase):
             probe.bind.side_effect = [OSError(), None]
             self.assertEqual(private_address(), "192.168.1.8")
             self.assertEqual(probe.bind.call_count, 2)
+
+    def test_physical_lan_beats_vpn_and_virtual_switch(self):
+        vpn = Adapter("10.2.0.2", "VPN", physical=False, lan=False, gateway=True, metric=1)
+        switch = Adapter("172.22.0.1", "Virtual", physical=False, lan=True, gateway=False, metric=2)
+        wifi = Adapter("192.168.1.23", "Wi-Fi", physical=True, lan=True, gateway=True, metric=50)
+        wired = Adapter("10.1.0.5", "Ethernet", physical=True, lan=True, gateway=True, metric=25)
+        with (
+            patch("host_network._windows_lan", return_value=[vpn, switch, wifi]) as windows,
+            patch("host_network._available", return_value=True) as available,
+            patch("host_network._candidates") as fallback,
+        ):
+            self.assertEqual(private_adapters()[0], wifi)
+            windows.return_value.append(wired)
+            self.assertEqual(private_address(), wired.ip)
+            available.side_effect = lambda ip, family: ip != wired.ip
+            self.assertEqual(private_address(), wifi.ip)
+            windows.return_value = [vpn]
+            self.assertEqual(private_address(), vpn.ip)
+            fallback.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows IP Helper integration")
+    def test_windows_discovers_bound_adapter_and_name(self):
+        adapters = active_adapters()
+        selected = private_address()
+        if not selected:
+            self.skipTest("No private IPv4 adapter on this runner")
+        self.assertTrue(any(a.ip == selected and a.name for a in adapters))
 
     def test_public_url_validation(self):
         import click
@@ -247,6 +276,7 @@ class LauncherTest(unittest.TestCase):
         env.pop("UV_PROJECT_ENVIRONMENT", None)
         env.pop("VIRTUAL_ENV", None)
         env.pop("DAW_PUBLIC_URL", None)
+        env.pop("DAW_HOST", None)
         requests = 7 if instruments else 6
         command = [
             str(project / script),
@@ -260,11 +290,12 @@ class LauncherTest(unittest.TestCase):
         ]
         gateway = "https://audio.example.test:9443/midi"
         if not lan:
-            command.extend(["--host", "127.0.0.1"])
+            env["DAW_HOST"] = "127.0.0.1"
             env["DAW_PUBLIC_URL"] = gateway
             if configured:
+                env["DAW_HOST"] = "192.0.2.10"
                 env["DAW_PUBLIC_URL"] = "https://superseded.example.test"
-                command.extend(["--public-url", gateway + "/"])
+                command.extend(["--host", "127.0.0.1", "--public-url", gateway + "/"])
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
         # Keep the temporary credential out of the test runner's console.
@@ -289,6 +320,7 @@ class LauncherTest(unittest.TestCase):
             self.assertGreater(link.port, 0)
             base = f"http://{lan}:{link.port}" if lan else gateway
             self.assertTrue(link.geturl().startswith(base + "/ai#token="))
+            self.assertIn(f"(no token needed)  {base}/ai".encode(), stdout)
             port = port or link.port
             if token is None:
                 match = re.search(rb"(?m)^DAW_API_TOKEN=([A-Za-z0-9_-]{43})\r?$", stdout)
@@ -310,6 +342,8 @@ class LauncherTest(unittest.TestCase):
                     data = json.load(response)
                 self.assertEqual(data["phase"], "ready" if instruments else "empty")
                 self.assertEqual(data["address"], base)
+                if lan and os.name == "nt":
+                    self.assertTrue(data["adapter"])
                 self.assertEqual([item["alias"] for item in data["items"]], list(instruments))
             finally:
                 admin.close()

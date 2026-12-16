@@ -17,7 +17,7 @@ from uvicorn.supervisors import ChangeReload
 
 from admin import HOST, create_admin
 from ai_session import INVITE_SECONDS
-from host_network import listener_url, private_address, public_url
+from host_network import listener_url, private_adapters, public_url
 from host_status import HostStatus
 from whitelist import Whitelist
 
@@ -29,16 +29,18 @@ class DashboardServer(uvicorn.Server):
 
 
 class RendererServer(uvicorn.Server):
-    def __init__(self, config, admin_port, no_browser, public_url):
+    def __init__(self, config, admin_port, no_browser, public_url, adapter_name):
         super().__init__(config)
         self.admin_port = admin_port
         self.no_browser = no_browser
         self.public_url = public_url
+        self.adapter_name = adapter_name
 
     async def serve(self, sockets=None):
         from server import app
 
         app.state.dashboard = HostStatus()
+        app.state.dashboard.adapter = self.adapter_name
         with socket.socket() as sock:
             try:
                 sock.bind((HOST, self.admin_port))
@@ -95,6 +97,7 @@ class RendererServer(uvicorn.Server):
             print(app.state.dashboard.invite_error, flush=True)
             return
         app.state.dashboard.address = base
+        print(f"Test on the AI computer (no token needed)  {base}/ai", flush=True)
         print(
             "To start a render session, send only the full URL below to a trusted AI\n"
             f"with HTTP access to this host. Use it once within {INVITE_SECONDS // 60} minutes.\n"
@@ -112,8 +115,10 @@ class RendererServer(uvicorn.Server):
 @click.option(
     "--host",
     default="auto",
+    envvar="DAW_HOST",
+    show_envvar=True,
     show_default=True,
-    help="Render API bind address. Auto selects a private LAN adapter or falls back to local only.",
+    help="Render API bind address. Auto prefers physical Wi-Fi and Ethernet on Windows.",
 )
 @click.option(
     "--public-url",
@@ -135,8 +140,15 @@ class RendererServer(uvicorn.Server):
 )
 def main(admin_port, no_browser, public_url, **options):
     sys.path.insert(0, options.pop("app_dir"))
+    adapter_name = ""
     if options["host"] == "auto":
-        options["host"] = private_address() or HOST
+        adapters = private_adapters()
+        options["host"] = adapters[0].ip if adapters else HOST
+        if adapters:
+            adapter_name = adapters[0].name
+            click.echo(f"Render network  {adapters[0].ip}  {adapter_name}".rstrip())
+            for other in adapters[1:]:
+                click.echo(f"Alternative  --host {other.ip}  {other.name}".rstrip())
     if options["log_config"] is None:
         options.pop("log_config")
     options["headers"] = [header.split(":", 1) for header in options["headers"]]
@@ -153,7 +165,7 @@ def main(admin_port, no_browser, public_url, **options):
             )
         )
     )
-    server = RendererServer(config, admin_port, no_browser, public_url)
+    server = RendererServer(config, admin_port, no_browser, public_url, adapter_name)
     try:
         if config.should_reload:
             with config.bind_socket() as sock:
