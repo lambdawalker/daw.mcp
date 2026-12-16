@@ -18,7 +18,15 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
 from models import CONFIG_FILE, MAX_INSTRUMENTS, Instrument, Settings, parse_config
-from vst_inventory import Plugin, discover, fixed_drives, inventory, standard_folders
+from plugin_editor import Editor
+from vst_inventory import (
+    Plugin,
+    clean_metadata,
+    discover,
+    fixed_drives,
+    inventory,
+    standard_folders,
+)
 from worker import RenderWorker
 
 MAX_MANUAL_CHECKS = 8
@@ -52,19 +60,20 @@ def check_limits() -> dict[str, int]:
     }
 
 
-def check_instrument(settings: Settings, alias: str) -> None:
+def check_instrument(settings: Settings, alias: str) -> dict:
     """Only run native code after explicit approval, in a disposable worker."""
     candidate = settings.model_copy(
         update={"instruments": {alias: settings.instruments[alias]}, "disabled_instruments": {}}
     )
     try:
-        worker = RenderWorker(candidate)
+        worker = RenderWorker(candidate, inspect_alias=alias)
         try:
             if not worker.catalog[alias]["loaded"]:
                 raise HTTPException(
                     422,
                     "Cannot load this stereo instrument. Check its patch, license and host log.",
                 )
+            return clean_metadata(worker.catalog[alias].get("metadata"))
         finally:
             worker.close()
     except (OSError, EOFError, ValueError, RuntimeError) as exc:
@@ -118,6 +127,7 @@ class Check:
     stamp: str
     status: str = "queued"
     error: str = ""
+    metadata: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -132,7 +142,8 @@ class Whitelist:
     def __init__(self, path: Path = CONFIG_FILE):
         self.path = path
         self.entries: dict[str, tuple[Plugin, str]] = {}
-        self._checked: set[str] = set()
+        self._checked: dict[str, dict] = {}
+        self._editors: dict[str, Editor] = {}
         self.paths: set[Path] = set()
         self.roots: list[Path] = []
         self.skipped = 0
@@ -172,7 +183,7 @@ class Whitelist:
             self._refresh(raw)
             return self._view()
 
-    def _refresh(self, raw: bytes, approved: tuple[str, ...] = ()) -> None:
+    def _refresh(self, raw: bytes, approved: dict[str, dict] | None = None) -> None:
         try:
             settings = parse_config(raw, self.path)
         except (yaml.YAMLError, ValueError) as exc:
@@ -185,13 +196,14 @@ class Whitelist:
         previous.update({(c.plugin, c.stamp): c.key for c in self._reserved.values()})
         entries = {}
         rows = []
-        checked = set()
+        checked = {}
+        approved = approved or {}
         for plugin in inventory(self.paths, settings):
             stamp = plugin.fingerprint()
             # A saved alias alone is not proof of a successful native check.
             # Bind that evidence to the current installation for this admin session.
             if plugin.allowed and stamp and (plugin.alias in approved or stamp in self._checked):
-                checked.add(stamp)
+                checked[stamp] = approved.get(plugin.alias, self._checked.get(stamp, {}))
             key = previous.get((plugin, stamp)) or secrets.token_urlsafe(18)
             entries[key] = (plugin, stamp)
             rows.append(
@@ -201,6 +213,8 @@ class Whitelist:
                     "path": str(plugin.path),
                     "kind": plugin.kind,
                     "checked_instrument": stamp in checked,
+                    "native": checked.get(stamp),
+                    "categories": plugin.categories,
                     "version": plugin.version,
                     "vendor": plugin.vendor,
                     "alias": plugin.alias,
@@ -211,6 +225,8 @@ class Whitelist:
         self.raw = raw
         self.entries = entries
         self._checked = checked
+        stamps = {stamp for _, stamp in entries.values()}
+        self._editors = {s: e for s, e in self._editors.items() if s in stamps or e.busy}
         self._revision += 1
         self._catalog = {
             "plugins": rows,
@@ -257,12 +273,31 @@ class Whitelist:
             "serial": self._serial,
             "slots_remaining": self._catalog.get("slots_remaining", 0) - len(pending),
             "work": work,
+            "editors": {
+                key: self._editors[stamp].state
+                for key, (_, stamp) in self.entries.items()
+                if stamp in self._editors
+            },
         }
 
     def set_parallel_checks(self, parallel_checks: int | None) -> dict:
         with self._lock:
             self._limit = check_limits()["auto"] if parallel_checks is None else parallel_checks
             self._dispatch()
+            return self._view()
+
+    def open_editor(self, key: str, member: int | None = None) -> dict:
+        with self._lock:
+            self._validate_ids([(key, "")])
+            plugin, stamp = self.entries[key]
+            if not stamp or plugin.fingerprint() != stamp:
+                raise HTTPException(409, "The plugin changed or is missing. Rescan first.")
+            previous = self._editors.get(stamp)
+            choices = previous.state.get("choices", []) if previous else []
+            if member is not None and not 0 <= member < len(choices):
+                raise HTTPException(422, "Select a member of this plugin bundle.")
+            name = choices[member] if member is not None else None
+            self._editors[stamp] = Editor(plugin, stamp, choices, name)
             return self._view()
 
     def change(self, key: str, allow: bool, alias: str) -> dict:
@@ -290,7 +325,9 @@ class Whitelist:
             (c.plugin.path, c.plugin.plugin_name, c.plugin.alias) for c in self._reserved.values()
         }
         for key, alias in items:
-            plugin, _ = self.entries[key]
+            plugin, stamp = self.entries[key]
+            if stamp in self._editors and self._editors[stamp].busy:
+                raise HTTPException(409, "Close this plugin’s editor before making another change.")
             if (
                 alias in self._reserved
                 or (plugin.path, plugin.plugin_name, plugin.alias) in reserved
@@ -328,7 +365,13 @@ class Whitelist:
                     raise HTTPException(409, "The alias or its access has changed. Rescan first.")
                 if not stamp or plugin.fingerprint() != stamp:
                     raise HTTPException(409, "The plugin changed or is missing. Rescan first.")
-                if plugin.kind == "effect":
+                editor = self._editors.get(stamp)
+                if plugin.kind == "effect" or (
+                    plugin.kind == "unknown"
+                    and editor
+                    and not editor.state.get("member")
+                    and editor.state.get("metadata", {}).get("kind") == "effect"
+                ):
                     raise HTTPException(422, "Effects cannot receive MIDI routes.")
                 check = Check(key, alias, plugin, stamp)
                 self._add(settings, check)
@@ -363,7 +406,9 @@ class Whitelist:
                     raise batch.abort
                 if self.raw != self._read() or check.plugin.fingerprint() != check.stamp:
                     raise HTTPException(409, "Configuration or plugin changed. Rescan first.")
-            check_instrument(batch.settings, check.alias)
+            result = check_instrument(batch.settings, check.alias)
+            if isinstance(result, dict):
+                check.metadata = result
             failure = None
         except HTTPException as exc:
             failure = exc
@@ -434,4 +479,4 @@ class Whitelist:
                 )
             temp.replace(self.path)
             self.raw = updated
-            self._refresh(updated, tuple(c.alias for c in checks if c.status == "passed"))
+            self._refresh(updated, {c.alias: c.metadata for c in checks if c.status == "passed"})

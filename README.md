@@ -17,6 +17,16 @@ Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell.
 
 The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
 
+#### Browse and inspect plugins
+
+The left panel has two searchable grids. **Categories** groups plugins by function, such as Reverb, EQ and Synth. **Developers** groups them by manufacturer. Select several tiles in one grid to include any of those values. Switch grids to narrow the results further. For example, select **Reverb**, then **Developers → IK Multimedia**. The counts reflect the other filters. **Clear** resets both grids and leaves the library search and type filter alone.
+
+The **Description** column previews each plugin. Select a row to read the full text, category tags, developer and version in **Plugin details**. A VST3 can belong to several categories. The dashboard reads subcategories from the installed manifest and collects additional metadata from the plugin when you open its editor or successfully check an instrument. Ordinary scans never load native code. Missing details use the offline catalog when the name matches. Hover over a developer to see its source. Catalog suggestions do not grant render access.
+
+Choose **Open VST** in **Plugin details** or the row's context menu. Review the path and confirm **Open editor** only for a trusted installation. The window opens on the host desktop in a separate process. This works for effects and instruments, including plugins outside the whitelist. For a shell with several available plugins, choose a member when prompted and open it. A plugin needs a working editor and an interactive desktop.
+
+Close the native window to finish. You can keep browsing and checking other plugins while it is open. The dashboard starts a fresh instance for inspection and leaves saved patches, the renderer and the whitelist alone. Use the patch capture workflow to save sounds. Metadata read from a running plugin is kept in the admin session for that installation.
+
 #### Instrument checks
 
 Choose **Parallel checks** in the left panel. On narrow screens the panel appears above the library. **Auto** uses 60% of the logical CPUs available to the host process, rounded to the nearest whole number, with a minimum of one and a maximum of 64. For example, an 8-core host runs up to 5 checks and a 16-core host runs up to 10. You can also set a fixed limit of **1–8**. Choose **1** for serial checks or to reduce memory use with large sample libraries. The browser remembers the setting for that dashboard address.
@@ -29,22 +39,22 @@ Only the pending instruments, their aliases and their whitelist slots are reserv
 
 #### Plugin types and descriptions
 
-The **Type** column shows where each classification came from. The dashboard uses the first available source.
+The **Type** column shows where each classification came from. Manifest data takes priority, followed by a successful instrument check, live editor metadata and the offline catalog.
 
 | Source | How the dashboard identifies the type |
 | --- | --- |
-| **VST3** | The installed plugin declares an instrument or effect in [Steinberg’s optional `moduleinfo.json` file](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/VST%2BModule%2BArchitecture/ModuleInfo-JSON.html). The scanner also reads the vendor and version when available. |
+| **VST3** | The installed plugin declares an instrument or effect in [Steinberg’s optional `moduleinfo.json` file](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/VST%2BModule%2BArchitecture/ModuleInfo-JSON.html). A live plugin can also report its type when opened. |
 | **Checked** | The installed plugin passed an instrument check and was enabled during this admin session. The label expires when the file changes, the alias is removed or the admin process restarts. |
 | **Catalog** | The plugin name matches an offline entry for an instrument, effect, utility, host or shell. This suggestion never grants access or overrides a reported type. |
 | **Unverified** | No source identified the type. A plugin can have this label before any check has run. |
 
-Use **All types** to filter by the displayed type. The list shows icons and short descriptions from `admin_ui/plugin_catalog.js`. Select a row for the full description in **Plugin details**. Try searching for **Woodwinds** or **breathier tone**. The catalog contains no installation paths or user aliases.
+Use **All types** to filter by the displayed type. The bundled icons, developer names and descriptions in `admin_ui/plugin_catalog.js` contain no installation paths or user aliases.
 
 #### Exporting the plugin list
 
 Click **Export** and choose **Download CSV** for a spreadsheet or **Download JSON** for scripts. The browser downloads every entry from the latest scan, including effects, unverified plugins and missing installations. Filters and selections do not narrow the export. To include nonstandard Windows installation locations, use **Scan folders → Scan all drives** first.
 
-Each entry includes its name, vendor, version, saved alias, access status, whitelist membership, file presence and local path. The `kind` field preserves the raw scan result. The dashboard adds `display_kind`, `kind_source`, `category` and `description` to both formats. Review paths before sharing. Temporary scan IDs and unsaved edits are excluded. CSV prefixes formula-like values with an apostrophe. JSON preserves the original values.
+Each entry includes its name, vendor, version, saved alias, access status, whitelist membership, file presence and local path. The `kind` field preserves the raw scan result. Both formats include `display_kind`, `kind_source`, `description`, `category`, `category_source`, `developer` and `developer_source`. Multiple categories are separated by a vertical bar. Review paths before sharing. Temporary scan IDs and unsaved edits are excluded. CSV prefixes formula-like values with an apostrophe. JSON preserves the original values.
 
 #### Selecting plugins
 
@@ -59,7 +69,7 @@ Each entry includes its name, vendor, version, saved alias, access status, white
 | Ctrl+A | Select all available results in the current view |
 | Esc or click empty list space | Clear the selection |
 
-Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold Shift to extend the range. Filtering keeps your selections but resets the range start if it disappears. Missing files, VST3-declared effects and whitelisted instruments are skipped. Selection alone never loads plugins or changes the whitelist.
+Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold Shift to extend the range. Filtering keeps your selections but resets the range start if it disappears. Missing files, VST3-declared effects, busy plugins and whitelisted instruments are skipped. Selection alone never loads plugins or changes the whitelist.
 
 ### Patches and manual configuration
 

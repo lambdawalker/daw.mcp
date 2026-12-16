@@ -329,6 +329,7 @@ class SelectionTest(BrowserTest):
             page.set_viewport_size({"width": width, "height": 840})
             checks = page.locator("#checks").bounding_box()
             library = page.locator(".library").bounding_box()
+            expect(page.get_by_role("columnheader", name="Description")).to_be_visible()
             expect(self.row(0).locator(".alias:visible")).to_have_text("allowed")
             if width > 920:
                 self.assertLess(checks["x"], library["x"])
@@ -338,6 +339,131 @@ class SelectionTest(BrowserTest):
                 label = self.row(0).locator(".compact-type")
                 expect(label).to_be_visible()
                 expect(label).to_have_text("Instrument · VST3")
+
+    def test_grid_categories_developers_search_and_selection(self):
+        data = catalog()
+        for row, name in zip(
+            data["plugins"][1:5],
+            ["TR5 CSR Hall", "TR5 CSR Plate", "FabFilter Pro-R", "FabFilter Pro-Q 3"],
+            strict=True,
+        ):
+            row.update(name=name, vendor="", kind="unknown")
+        data["plugins"][5].update(
+            name="Custom Space", vendor="Local Audio", categories=["Reverb", "Stereo"]
+        )
+        data["plugins"][6].update(name="Vital", vendor="Other", categories=["Sampler", "Drum"])
+        self.library.scan.return_value = data
+        page = self.page
+        page.locator("#rescan").click()
+        expect(page.locator("#rows")).to_contain_text("Custom Space")
+        grid = page.locator("#facetGrid")
+        reverb = grid.get_by_role("button", name="Reverb 4")
+        expect(reverb).to_be_visible()
+        self.assertEqual(
+            len(grid.evaluate("(e) => getComputedStyle(e).gridTemplateColumns.split(' ')")), 2
+        )
+        expect(grid.get_by_title("Synth", exact=True)).to_have_count(0)
+        grid.get_by_title("Stereo", exact=True).click()
+        expect(self.rows).to_have_count(1)
+        expect(page.locator("#categoryTags")).to_contain_text("Stereo")
+        expect(page.locator("#categoryTags")).to_contain_text("VST3")
+        self.row(0).click()
+        reverb.click()
+        expect(self.rows).to_have_count(4)
+        grid.get_by_title("EQ", exact=True).click()
+        expect(self.rows).to_have_count(5)
+        page.locator('[data-facet="developers"]').click()
+        page.locator("#facetQuery").fill("multi")
+        expect(grid.locator("button")).to_have_count(1)
+        grid.get_by_title("IK Multimedia", exact=True).click()
+        expect(self.rows.locator("button")).to_have_text(["TR5 CSR Hall", "TR5 CSR Plate"])
+        expect(self.row(0).locator("td.desc-col")).to_contain_text("concert hall")
+        expect(page.get_by_role("columnheader", name="Description")).to_be_visible()
+        expect(page.locator("#selectedCount")).to_have_text("1")
+        page.locator("#kind").select_option("effect")
+        page.locator("#query").fill("hall")
+        expect(self.rows).to_have_count(1)
+        page.locator("#clearFacets").click()
+        expect(page.locator("#query")).to_have_value("hall")
+        expect(page.locator("#kind")).to_have_value("effect")
+        page.locator("#query").fill("")
+        page.locator("#kind").select_option("")
+        expect(self.rows).to_have_count(15)
+        expect(grid.get_by_title("Other", exact=True)).to_be_visible()
+        expect(grid.get_by_title("Vital Audio", exact=True)).to_have_count(0)
+        expect(self.rows.locator("button[aria-pressed=true]")).to_have_text("Custom Space")
+
+    def test_editor_confirmation_effects_and_live_metadata(self):
+        page = self.page
+        page.locator("#query").fill("Reverb")
+        self.row(0).click(button="right")
+        page.locator("#menuOpen").click()
+        expect(page.locator("#confirmTitle")).to_have_text("Open VST editor?")
+        expect(page.locator("#confirmPath")).to_contain_text("Reverb.vst3")
+        page.keyboard.press("Escape")
+        self.library.open_editor.assert_not_called()
+        expect(page.locator("#edit")).to_be_hidden()
+        page.locator("#openEditor").click()
+        key = catalog()["plugins"][13]["id"]
+        result = catalog()
+        result["editors"] = {
+            key: {
+                "status": "open",
+                "metadata": {
+                    "categories": ["Room", "Stereo"],
+                    "kind": "effect",
+                    "description": "Early reflections",
+                },
+            }
+        }
+        self.library.open_editor.return_value = result
+        self.library.progress.return_value = result
+        page.locator("#apply").click()
+        expect(page.locator("#editorStatus")).to_contain_text("host desktop")
+        expect(page.locator("#openEditor")).to_be_disabled()
+        expect(page.locator("#description")).to_have_text("Early reflections")
+        expect(page.locator("#facetGrid").get_by_title("Room", exact=True)).to_be_visible()
+        self.library.open_editor.assert_called_once_with(key, None)
+        page.locator("#query").fill("Keys 02")
+        self.row(0).click()
+        expect(page.locator("#openEditor")).to_be_enabled()
+        page.locator("#alias").fill("my-keys")
+        self.library.progress.return_value = {**result, "editors": {key: {"status": "closed"}}}
+        expect(page.locator("#facetGrid").get_by_title("Room", exact=True)).to_have_count(0)
+        expect(page.locator("#alias")).to_have_value("my-keys")
+        page.locator("#query").fill("Missing")
+        expect(page.locator("#openEditor")).to_be_disabled()
+
+    def test_shell_member_selection_and_editor_errors(self):
+        page = self.page
+        self.row(1).click()
+        key = catalog()["plugins"][1]["id"]
+        choices = ["Room", "Hall"]
+        self.library.open_editor.return_value = {
+            **catalog(),
+            "editors": {key: {"status": "choose", "choices": choices}},
+        }
+        page.locator("#openEditor").click()
+        page.locator("#apply").click()
+        expect(page.locator("#memberBox")).to_be_visible()
+        page.locator("#member").select_option(label="Hall")
+        self.library.open_editor.return_value = {
+            **catalog(),
+            "editors": {
+                key: {
+                    "status": "failed",
+                    "choices": choices,
+                    "member": "Hall",
+                    "error": "Cannot open this editor.",
+                }
+            },
+        }
+        page.locator("#openEditor").click()
+        expect(page.locator("#question")).to_contain_text("Hall")
+        page.locator("#apply").click()
+        expect(page.locator("#editorStatus")).to_have_text("Cannot open this editor.")
+        expect(page.locator("#openEditor")).to_be_enabled()
+        self.library.open_editor.assert_called_with(key, 1)
 
     def test_inventory_export_ignores_selection_filters_and_drafts(self):
         self.row(1).click()
@@ -362,6 +488,9 @@ class SelectionTest(BrowserTest):
                 "kind_source",
                 "category",
                 "description",
+                "category_source",
+                "developer",
+                "developer_source",
             },
         )
         by_name = {record["name"]: record for record in records}
@@ -477,6 +606,7 @@ class CheckPanelTest(BrowserTest):
         expect(page.locator("#activeChecks [data-state=queued]")).to_contain_text("SWAM Alto")
         expect(page.locator("#rows tr[data-pending]")).to_have_count(2)
         expect(page.locator("#edit")).to_be_disabled()
+        expect(page.locator("#openEditor")).to_be_disabled()
         page.locator("#selectAll").click()
         expect(page.locator("#selectedCount")).to_have_text("3")
         page.locator("#clearSelection").click()

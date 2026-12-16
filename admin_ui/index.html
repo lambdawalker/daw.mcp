@@ -7,6 +7,7 @@
   <title>Plugin library · daw.mcp</title>
   <link rel="stylesheet" href="/admin.css">
   <script src="/plugin_catalog.js" defer></script>
+  <script src="/plugin_filters.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -20,6 +21,7 @@
     <symbol id="instrument" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16m6-16v16"/><path d="M9 6v6m6-6v6" stroke-width="3.6"/></symbol>
     <symbol id="effect" viewBox="0 0 24 24"><path d="M5 3v5m0 4v9m7-18v12m0 4v2m7-18v3m0 4v11"/><circle cx="5" cy="10" r="2"/><circle cx="12" cy="17" r="2"/><circle cx="19" cy="8" r="2"/></symbol>
     <symbol id="unknown" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zm0 10 9-5m-9 5L3 7m9 5v10"/></symbol>
+    <symbol id="launch" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
     <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
     <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H4q-1 0-1-1V4q0-1 1-1h11q1 0 1 1v1"/></symbol>
@@ -52,25 +54,40 @@
     </div>
     <div id="message" role="status" hidden></div>
     <div class="workspace">
-      <aside class="panel checks" id="checks" aria-label="Instrument checks">
-        <div class="detail-heading">
-          <h2>Instrument checks</h2>
-          <span class="status" id="workState" role="status">Idle</span>
-        </div>
-        <div class="check-settings">
-          <div class="line">
-            <label for="parallelChecks">Parallel checks</label>
-            <select id="parallelChecks" aria-describedby="parallelHint" disabled></select>
+      <div class="sidebar">
+        <aside class="panel facets" aria-label="Plugin filters">
+          <div class="facet-tabs">
+            <button data-facet="categories" aria-pressed="true">Categories<span></span></button>
+            <button data-facet="developers" aria-pressed="false">Developers<span></span></button>
           </div>
-          <p id="parallelHint"></p>
-        </div>
-        <div id="checkProgress">
-          <div class="line"><strong id="progress" aria-live="polite">No checks yet</strong><span id="percent">0%</span></div>
-          <progress id="checkBar" value="0" max="1" aria-label="Instrument checks completed"></progress>
-          <p id="checkCounts">Select instruments to start checking.</p>
-        </div>
-        <ul id="activeChecks" aria-label="Instrument check results"></ul>
-      </aside>
+          <div class="facet-tools">
+            <label class="search"><svg><use href="#search"/></svg>
+              <input type="search" id="facetQuery" placeholder="Find a category" aria-label="Search filters" autocomplete="off">
+            </label>
+            <button id="clearFacets" aria-label="Clear category and developer filters" disabled>Clear</button>
+          </div>
+          <div class="facet-grid" id="facetGrid" role="group" aria-label="Categories"></div>
+        </aside>
+        <aside class="panel checks" id="checks" aria-label="Instrument checks">
+          <div class="detail-heading">
+            <h2>Instrument checks</h2>
+            <span class="status" id="workState" role="status">Idle</span>
+          </div>
+          <div class="check-settings">
+            <div class="line">
+              <label for="parallelChecks">Parallel checks</label>
+              <select id="parallelChecks" aria-describedby="parallelHint" disabled></select>
+            </div>
+            <p id="parallelHint"></p>
+          </div>
+          <div id="checkProgress">
+            <div class="line"><strong id="progress" aria-live="polite">No checks yet</strong><span id="percent">0%</span></div>
+            <progress id="checkBar" value="0" max="1" aria-label="Instrument checks completed"></progress>
+            <p id="checkCounts">Select instruments to start checking.</p>
+          </div>
+          <ul id="activeChecks" aria-label="Instrument check results"></ul>
+        </aside>
+      </div>
       <section class="library panel" aria-label="Plugin library">
         <nav aria-label="Access filters">
           <button data-filter="all" aria-pressed="true">All plugins <span>0</span></button>
@@ -99,7 +116,8 @@
           <table aria-label="Plugin list" aria-describedby="selectionHelp">
             <thead><tr>
               <th>Plugin <button id="selectAll" disabled>Select all</button></th>
-              <th>Type</th><th>Alias</th><th>Access</th>
+              <th class="desc-col">Description</th>
+              <th class="type-col">Type</th><th class="alias-col">Alias</th><th class="access-col">Access</th>
             </tr></thead>
             <tbody id="rows"></tbody>
           </table>
@@ -128,6 +146,13 @@
           </div>
           <div class="body">
             <p id="description" hidden></p>
+            <div id="categoryTags" hidden></div>
+            <div id="memberBox" hidden>
+              <label for="member">Plugin in this bundle</label>
+              <select id="member"></select>
+            </div>
+            <button id="openEditor"><svg><use href="#launch"/></svg><span>Open VST</span></button>
+            <p id="editorStatus" role="status" hidden></p>
             <div class="line"><span>Type</span><span><span id="type"></span><small id="typeSource"></small></span></div>
             <div class="line"><span>Access</span><span id="status"></span></div>
             <div id="aliasBox">
@@ -148,6 +173,7 @@
     </div>
   </main>
   <div id="rowMenu" popover="auto" role="menu" aria-label="Plugin actions">
+    <button role="menuitem" id="menuOpen" data-action="#openEditor"><svg><use href="#launch"/></svg>Open VST…</button>
     <button role="menuitem" id="menuReview" data-action="#review"><svg><use href="#plus"/></svg><span></span></button>
     <button role="menuitem" id="menuRemove" data-action="#edit"><svg><use href="#minus"/></svg>Remove from whitelist…</button>
     <button role="menuitem" data-action="#copyPath"><svg><use href="#copy"/></svg>Copy installation path</button>

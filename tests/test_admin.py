@@ -409,7 +409,7 @@ disabled_instruments:
         self.assertFalse(self.cfg.exists())
 
     def test_loopback_secret_origin_and_fixed_assets(self):
-        for page in ("/", "/admin.js", "/admin.css"):
+        for page in ("/", "/admin.js", "/admin.css", "/plugin_catalog.js", "/plugin_filters.js"):
             response = self.client.get(page)
             self.assertEqual(response.status_code, 200)
             self.assertNotIn(self.token, response.text)
@@ -511,6 +511,8 @@ disabled_instruments:
         )
         rows = {row["name"]: row for row in self.scan()}
         self.assertEqual(rows["Lead"]["kind"], "instrument")
+        self.assertEqual(rows["Lead"]["categories"], ["Synth"])
+        self.assertEqual(rows["Echo"]["categories"], ["Delay"])
         self.assertEqual(rows["Lead"]["vendor"], "Studio")
         self.assertEqual(rows["Lead"]["version"], "3.2")
         self.assertEqual(rows["Echo"]["kind"], "effect")
@@ -667,12 +669,16 @@ class NativeAccessTest(unittest.TestCase):
             TestClient(server.app, headers={"Authorization": f"Bearer {token}"})
         )
         self.assertEqual(agent.post("/api/scan", json={}).status_code, 404)
+        self.assertEqual(agent.post("/api/editor", json={}).status_code, 404)
         self.assertEqual(agent.post("/api/whitelist/enable", json={}).status_code, 404)
         self.assertEqual(agent.get("/api/whitelist/progress").status_code, 404)
         self.assertEqual(agent.get("/instruments").json(), {})
         worker = server.app.state.worker
         piano = next(p for p in library.scan(False)["plugins"] if p["name"] == "mda Piano")
         active = library.change(piano["id"], True, "piano")
+        native = next(row for row in active["plugins"] if row["alias"] == "piano")["native"]
+        self.assertEqual(native["kind"], "instrument")
+        self.assertTrue(native["vendor"])
         self.assertEqual(agent.get("/health").json()["loaded_instruments"], ["piano"])
         payload = {
             "instrument_id": "piano",

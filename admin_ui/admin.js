@@ -7,6 +7,7 @@ const kinds = {
 };
 const sources = {
   vst3: { name: "VST3", hint: "The installed plugin reports this type in moduleinfo.json." },
+  native: { name: "VST3", hint: "The plugin reported this type when opened on the host." },
   check: { name: "Checked", hint: "This installation passed an instrument check in this session." },
   catalog: { name: "Catalog", hint: "Suggested by an offline name match. Compatibility still requires a check." },
   unknown: { name: "", hint: "No reported type, successful check or catalog match." },
@@ -15,13 +16,19 @@ const sources = {
 // Keep the original scan kind for access decisions and exports. An offline
 // description can help identify a plugin but cannot verify the installation.
 function describePlugin(p) {
-  p.info = pluginInfo(p.name);
+  const editor = editors.get(p.id);
+  // A shell's selected member describes only that member.
+  const native = (editor?.member ? null : editor?.metadata) ?? p.native;
+  p.info = pluginInfo(p.name) ?? pluginInfo(native?.name);
   if (p.kind !== "unknown") {
     p.source = "vst3";
     p.displayKind = p.kind;
   } else if (p.checked_instrument) {
     p.source = "check";
     p.displayKind = "instrument";
+  } else if (native?.kind === "instrument" || native?.kind === "effect") {
+    p.source = "native";
+    p.displayKind = native.kind;
   } else {
     p.source = p.info ? "catalog" : "unknown";
     p.displayKind = p.info?.kind ?? "unknown";
@@ -29,6 +36,8 @@ function describePlugin(p) {
   // Different products can share a name. Never describe a reported effect as a synth, or vice versa.
   if ((p.displayKind === "effect" && p.info?.kind === "instrument")
     || (p.displayKind === "instrument" && p.info?.kind === "effect")) p.info = null;
+  p.effect = p.kind === "effect" || (p.source === "native" && p.displayKind === "effect");
+  setPluginDetails(p, native);
   return p;
 }
 
@@ -39,7 +48,7 @@ function typeLabel(p) {
 const filters = {
   all: () => true,
   allowed: p => p.allowed,
-  available: p => p.present && !p.allowed && p.kind !== "effect",
+  available: p => p.present && !p.allowed && !p.effect,
   missing: p => !p.present,
 };
 const secret = location.hash.slice(1) || sessionStorage.getItem("admin");
@@ -54,10 +63,15 @@ let full = false;
 let operation;
 let revision = 0;
 let serial = 0;
+const facets = new PluginFilters(() => render());
+let editors = new Map();
+let editorSignature = "";
+const launching = new Set();
+const editing = p => launching.has(p.id) || ["opening", "open"].includes(editors.get(p.id)?.status);
 let pending = new Map();
 const sending = new Map();
 const jobFor = p => pending.get(p.id) || sending.get(p.id);
-const selectable = p => filters.available(p) && !jobFor(p);
+const selectable = p => filters.available(p) && !jobFor(p) && !editing(p);
 const checkLabels = {
   queued: "Queued", checking: "Checking", passed: "Passed", enabled: "Enabled",
   failed: "Failed", removing: "Removing",
@@ -108,7 +122,7 @@ function message(text, error = false) {
 function accessLabel(p) {
   if (!p.present) return "Missing";
   if (p.allowed) return "Whitelisted";
-  return p.kind === "effect" ? "View only" : "Available";
+  return p.effect ? "View only" : "Available";
 }
 
 function status(p) {
@@ -131,7 +145,8 @@ function exportInventory(format) {
     name: p.name, vendor: p.vendor, version: p.version, kind: p.kind,
     alias: p.alias, access: accessLabel(p), whitelisted: p.allowed, present: p.present, path: p.path,
     display_kind: p.displayKind, kind_source: p.source,
-    category: p.info?.category ?? "", description: p.info?.description ?? "",
+    category: p.groups.join(" | "), description: p.description,
+    category_source: p.categorySource, developer: p.developer, developer_source: p.developerSource,
   }));
   if (!records.length) return;
 
@@ -194,6 +209,12 @@ function validate() {
   const alias = $("#alias").value;
   const p = current;
   let error = "";
+  if (editing(p)) {
+    $("#edit").disabled = true;
+    $("#hint").textContent = "Close the editor to change access.";
+    $("#hint").className = "";
+    return false;
+  }
   if (jobFor(p)) {
     $("#edit").disabled = true;
     $("#hint").textContent = "See Instrument checks for progress.";
@@ -202,7 +223,7 @@ function validate() {
   }
   if (!p.allowed) {
     if (!p.present) error = "Plugin files are missing. Restore the installation and rescan.";
-    else if (p.kind === "effect") error = "Effects are listed for reference. Only instruments can receive MIDI.";
+    else if (p.effect) error = "Effects are listed for reference. Only instruments can receive MIDI.";
     else if (!slots) error = "Whitelist full. Remove an instrument before adding another.";
     else error = aliasError(p, alias);
   }
@@ -235,14 +256,18 @@ function select(p, scroll = false) {
   arrow.classList.add("chevron");
   row.lastElementChild.append(arrow);
   $("#name").textContent = p.name;
-  $("#vendor").textContent = [p.info?.category, p.vendor, p.version && "v" + p.version].filter(Boolean).join("  ·  ") || "Unknown vendor";
-  $("#description").hidden = !p.info;
-  $("#description").textContent = p.info?.description ?? "";
+  $("#vendor").textContent = [p.developer || "Unknown developer", p.release && "v" + p.release].filter(Boolean).join("  ·  ");
+  $("#vendor").title = p.developerSource && "Developer from " + p.developerSource;
+  $("#description").hidden = !p.description;
+  $("#description").textContent = p.description;
+  $("#categoryTags").hidden = !p.groups.length;
+  $("#categoryTags").replaceChildren(...p.groups.map(tag => node("span", tag)), node("small", p.categorySource));
+  showEditorState(p);
   $("#type").textContent = kinds[p.displayKind];
   $("#type").title = $("#typeSource").title = sources[p.source].hint;
   $("#typeSource").textContent = sources[p.source].name;
   $("#status").replaceChildren(status(p));
-  $("#aliasBox").hidden = !p.alias && p.kind === "effect";
+  $("#aliasBox").hidden = !p.alias && p.effect;
   const job = jobFor(p);
   const value = job?.alias ?? aliasFor(p);
   if ($("#alias").value !== value) $("#alias").value = value;
@@ -251,7 +276,7 @@ function select(p, scroll = false) {
   $("#edit").className = p.allowed ? "danger" : "primary";
   $("#edit").replaceChildren(icon(p.allowed ? "minus" : "plus"), p.allowed ? "Remove from whitelist" : "Add to whitelist");
   if (job) $("#edit").textContent = checkLabels[job.status];
-  $("#edit").hidden = !p.allowed && p.kind === "effect";
+  $("#edit").hidden = !p.allowed && p.effect;
   validate();
   if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $(".inspector").scrollIntoView();
 }
@@ -272,14 +297,13 @@ function pluginRow(p) {
     tile.append(graphic);
   } else tile.append(icon(p.displayKind));
   const name = node("button", p.name);
-  name.title = p.info ? p.name + " · " + p.info.description : p.name;
+  name.title = p.description ? p.name + " · " + p.description : p.name;
   const labels = node("div");
-  labels.append(name, node("small", typeLabel(p), "compact-type"));
-  if (p.info) {
-    const summary = node("small", p.info.description, "summary");
-    summary.title = p.info.description;
-    labels.append(summary);
-  } else labels.append(node("small", p.vendor || "Unknown vendor"));
+  const vendor = node("small", p.developer || "Unknown developer", "developer");
+  vendor.title = p.developer ? p.developer + " · " + p.developerSource : vendor.textContent;
+  labels.append(name, vendor, node("small", typeLabel(p), "compact-type"));
+  const summary = node("span", p.description || "—", "summary");
+  summary.title = p.description;
   identity.append(tile, labels);
   const type = node("div", kinds[p.displayKind], "plugin-type");
   type.title = sources[p.source].hint;
@@ -288,8 +312,10 @@ function pluginRow(p) {
   const alias = node("span", aliasValue ?? "—", "alias");
   alias.title = alias.textContent;
   if (aliasValue) labels.append(node("small", aliasValue, "alias"));
-  for (const value of [identity, type, alias, status(p)]) {
-    const cell = node("td");
+  const access = status(p);
+  labels.append(access.cloneNode(true));
+  for (const [value, column] of [[identity, "name"], [summary, "desc"], [type, "type"], [alias, "alias"], [access, "access"]]) {
+    const cell = node("td", undefined, column + "-col");
     cell.append(value);
     row.append(cell);
   }
@@ -314,8 +340,10 @@ function render(preferred = current, resetScroll = true) {
   const kind = $("#kind").value;
   finishDrag();
   dismissMenu();
-  const results = plugins.filter(p => filters[filter](p) && (!kind || p.displayKind === kind)
-    && [p.name, p.vendor, p.alias, p.path, p.info?.category, p.info?.description].some(s => s?.toLowerCase().includes(query)));
+  const candidates = plugins.filter(p => filters[filter](p) && (!kind || p.displayKind === kind)
+    && [p.name, p.developer, p.alias, p.path, p.info?.category, p.description, ...p.groups]
+      .some(s => s?.toLowerCase().includes(query)));
+  const results = facets.filter(plugins, candidates);
   displayed = results;
   $("#rows").replaceChildren(...results.map(pluginRow));
   if (resetScroll) $(".scroll").scrollTop = 0;
@@ -331,6 +359,7 @@ function render(preferred = current, resetScroll = true) {
 }
 
 function resetFilters() {
+  facets.reset();
   filter = "all";
   $("#kind").value = $("#query").value = "";
   render();
@@ -538,6 +567,7 @@ rows.addEventListener("contextmenu", event => {
   }
   select(p);
   row.querySelector("button").focus({ preventScroll: true });
+  $("#menuOpen").disabled = $("#openEditor").disabled;
   $("#menuReview").hidden = !chosen.has(p);
   $("#menuReview span").textContent = "Review selected (" + chosen.size + ")…";
   $("#menuRemove").hidden = !p.allowed;
@@ -731,7 +761,7 @@ function loadCatalog(data, reset) {
   if (reset) chosen.clear();
   const rank = p => p.allowed ? 0 : p.displayKind === "instrument" ? 1 : p.displayKind === "unknown" ? 2 : 3;
   plugins = data.plugins.map(p => {
-    if (!reset && old.has(p.id)) return old.get(p.id);
+    if (!reset && old.has(p.id)) return describePlugin(Object.assign(old.get(p.id), p));
     return describePlugin(p);
   }).sort((a, b) => rank(a) - rank(b));
   configureChecks(data.check_limits);
@@ -758,14 +788,23 @@ function applyView(data, scan = false) {
   const reset = scan && !pending.size && !sending.size;
   pending = new Map(data.work.items.filter(i => i.pending).map(i => [i.id, i]));
   slots = data.slots_remaining;
+  const nextEditors = JSON.stringify(data.editors ?? {});
+  const editorChanged = editorSignature !== nextEditors;
+  if (editorChanged) {
+    editorSignature = nextEditors;
+    editors = new Map(Object.entries(data.editors ?? {}));
+  }
   if (data.plugins && (scan || data.revision !== revision)) {
     revision = data.revision;
     loadCatalog(data, reset);
+  } else if (editorChanged) {
+    plugins.forEach(describePlugin);
+    render(current, false);
   }
   syncBusyRows();
   drawReport(data.work);
   clearTimeout(timer);
-  if (pending.size) timer = setTimeout(poll, 450);
+  if (pending.size || plugins.some(editing)) timer = setTimeout(poll, pending.size ? 450 : 800);
 }
 
 async function poll() {
@@ -850,8 +889,68 @@ $("#edit").onclick = () => {
   $("#apply").className = current.allowed ? "danger" : "primary";
   $("#confirm").showModal();
 };
+function showEditorState(p) {
+  const editor = editors.get(p.id);
+  const busy = editing(p);
+  const button = $("#openEditor");
+  button.disabled = busy || !p.present || Boolean(jobFor(p));
+  button.querySelector("span").textContent = busy
+    ? editor?.status === "open" ? "Editor open" : "Opening…" : "Open VST";
+  const choices = editor?.choices ?? [];
+  const member = $("#member");
+  $("#memberBox").hidden = !choices.length;
+  member.disabled = busy;
+  if (member.dataset.plugin !== p.id || member.options.length !== choices.length) {
+    member.dataset.plugin = p.id;
+    member.replaceChildren(...choices.map((name, i) => new Option(name, String(i))));
+    if (editor?.member) member.selectedIndex = choices.indexOf(editor.member);
+  }
+  const hint = $("#editorStatus");
+  const hints = {
+    choose: "Choose a plugin from this bundle, then open it.",
+    open: "The editor runs on the host desktop. Close its window when finished.",
+    opening: "Loading the plugin on the host desktop…",
+    closed: "Editor closed. Your saved patch is unchanged.",
+  };
+  hint.textContent = editor?.error || hints[editor?.status] || "";
+  hint.hidden = !hint.textContent;
+  hint.classList.toggle("invalid", Boolean(editor?.error));
+}
+
+$("#openEditor").onclick = () => {
+  if (!current || $("#openEditor").disabled) return;
+  const member = $("#member");
+  const choice = member.options[member.selectedIndex];
+  operation = { editor: true, id: current.id, member: choice ? Number(choice.value) : null };
+  $("#confirmTitle").textContent = "Open VST editor?";
+  $("#question").textContent = choice ? current.name + " · " + choice.text : current.name;
+  $("#confirmPath").textContent = current.path;
+  $("#consequence").textContent = "This runs native plugin code on the host desktop. Only open plugins you trust. The dashboard leaves your saved patch and whitelist unchanged.";
+  $("#apply").textContent = "Open editor";
+  $("#apply").className = "primary";
+  $("#confirm").showModal();
+};
+
+async function openEditor({ id, member }) {
+  if (launching.has(id)) return;
+  launching.add(id);
+  message("");
+  if (current?.id === id) showEditorState(current);
+  try {
+    applyView(await request("editor", { id, member }));
+  } catch (e) {
+    message(e.message, true);
+    poll();
+  } finally {
+    launching.delete(id);
+    if (current?.id === id) showEditorState(current);
+    syncBusyRows();
+  }
+}
+
 $("#apply").onclick = () => {
   $("#confirm").close();
+  if (operation.editor) return openEditor(operation);
   submit([{ id: operation.id, alias: operation.alias }], !operation.allow);
 };
 $("#copyPath").onclick = async () => {
