@@ -1,5 +1,8 @@
 """Run real browser gestures against the admin UI with a synthetic catalog."""
 
+import csv
+import io
+import json
 import os
 import secrets
 import socket
@@ -79,7 +82,7 @@ class SelectionTest(unittest.TestCase):
         return self.rows.nth(index)
 
     def check(self, *indices):
-        expect(self.page.locator("#rows tr:has(input:checked) button")).to_have_text(
+        expect(self.page.locator("#rows button[aria-pressed=true]")).to_have_text(
             [f"Keys {i:02d}" for i in indices], timeout=1500
         )
         if indices:
@@ -105,15 +108,17 @@ class SelectionTest(unittest.TestCase):
         self.page.keyboard.press("Escape")
         self.check()
 
-    def test_checkbox_and_filtered_ranges(self):
-        self.row(2).locator("input").click()
-        self.row(4).locator("input").click()
-        self.check(2, 4)
-        self.row(6).locator("input").click(modifiers=["Shift"])
-        self.check(4, 5, 6)
-        self.row(6).locator("input").click()
+    def test_filtered_ranges_and_select_all_without_checkboxes(self):
+        expect(self.page.locator('input[type="checkbox"], [role="checkbox"]')).to_have_count(0)
+        self.row(4).click()
+        self.row(5).click(modifiers=["Control"])
         self.check(4, 5)
         self.page.locator("#query").fill("keys 1")
+        expect(self.page.locator("#selectedCount")).to_have_text("2")
+        self.page.locator("#selectAll").click()
+        expect(self.page.locator("#selectedCount")).to_have_text("5")
+        expect(self.page.locator("#selectAll")).to_have_text("Clear visible")
+        self.page.locator("#selectAll").click()
         expect(self.page.locator("#selectedCount")).to_have_text("2")
         self.row(1).click(modifiers=["Shift"])
         self.check(11)
@@ -199,7 +204,7 @@ class SelectionTest(unittest.TestCase):
         mouse.move(x, start["y"] + 28)
         mouse.down()
         mouse.move(x, viewport["y"] + viewport["height"] - 4)
-        expect(self.row(12).locator("input")).to_be_checked()
+        expect(self.row(12).locator("button")).to_have_attribute("aria-pressed", "true")
         mouse.up()
         self.page.keyboard.up("Control")
         self.check(1, *range(4, 13))
@@ -243,3 +248,92 @@ class SelectionTest(unittest.TestCase):
         self.row(5).click(button="right")
         self.page.keyboard.press("Escape")
         self.check(2, 5)
+
+    def download(self, kind):
+        self.page.locator("#export").click()
+        with self.page.expect_download(timeout=5000) as event:
+            self.page.get_by_role("button", name="Download " + kind.upper()).click()
+        self.assertEqual(event.value.suggested_filename, "daw-mcp-plugins." + kind)
+        return event.value.path().read_bytes()
+
+    def test_inventory_export_ignores_selection_filters_and_drafts(self):
+        self.row(1).click()
+        self.page.locator("#alias").fill("not-saved")
+        self.page.locator("#query").fill("Keys 01")
+        expect(self.rows).to_have_count(1)
+        records = json.loads(self.download("json"))
+        self.assertEqual(len(records), 15)
+        self.assertEqual(
+            set(records[0]),
+            {
+                "name",
+                "vendor",
+                "version",
+                "kind",
+                "alias",
+                "access",
+                "whitelisted",
+                "present",
+                "path",
+            },
+        )
+        by_name = {record["name"]: record for record in records}
+        self.assertEqual(by_name["Allowed"]["alias"], "allowed")
+        self.assertTrue(by_name["Allowed"]["whitelisted"])
+        self.assertIsNone(by_name["Keys 01"]["alias"])
+        self.assertEqual(by_name["Reverb"]["access"], "View only")
+        self.assertFalse(by_name["Missing"]["present"])
+        self.assertEqual(by_name["Missing"]["access"], "Missing")
+        self.check(1)
+        expect(self.page.locator("#alias")).to_have_value("not-saved")
+        self.page.locator("#query").fill("no matches")
+        expect(self.rows).to_have_count(0)
+        csv_data = self.download("csv")
+        self.assertTrue(csv_data.startswith(b"\xef\xbb\xbf"))
+        rows = list(csv.DictReader(io.StringIO(csv_data.decode("utf-8-sig"))))
+        self.assertEqual([p["path"] for p in rows], [p["path"] for p in records])
+        csv_by_name = {record["name"]: record for record in rows}
+        self.assertEqual(csv_by_name["Allowed"]["whitelisted"], "true")
+        self.assertEqual(csv_by_name["Missing"]["present"], "false")
+        self.library.scan.assert_called_once()
+
+    def test_export_handles_unicode_quotes_and_spreadsheet_formulas(self):
+        data = catalog()
+        row = data["plugins"][1]
+        row.update(
+            name='Synth "A", 音', vendor="  =1+1", version="+2", alias="saved", kind="unknown"
+        )
+        data["plugins"][2].update(name="@test", path=row["path"])
+        self.library.scan.return_value = data
+        self.page.locator("#rescan").click()
+        expect(self.page.locator("#rows")).to_contain_text('Synth "A", 音')
+        records = json.loads(self.download("json"))
+        exported = next(r for r in records if r["alias"] == "saved")
+        self.assertEqual(exported["vendor"], row["vendor"])
+        self.assertEqual(exported["version"], row["version"])
+        self.assertFalse(exported["whitelisted"])
+        self.assertEqual(sum(r["path"] == row["path"] for r in records), 2)
+        csv_rows = list(csv.DictReader(io.StringIO(self.download("csv").decode("utf-8-sig"))))
+        saved = next(r for r in csv_rows if r["alias"] == "saved")
+        self.assertEqual(saved["name"], row["name"])
+        self.assertEqual(saved["vendor"], "'  =1+1")
+        self.assertEqual(saved["version"], "'+2")
+        self.assertIn("'@test", [r["name"] for r in csv_rows])
+
+    def test_empty_scan_disables_export(self):
+        self.library.scan.return_value = {**catalog(), "plugins": []}
+        self.page.locator("#rescan").click()
+        expect(self.rows).to_have_count(0)
+        expect(self.page.locator("#export")).to_be_disabled()
+
+    def test_touch_selection_without_modifier_keys(self):
+        page = self.browser.new_page(has_touch=True, viewport={"width": 390, "height": 844})
+        self.addCleanup(page.close)
+        page.goto(self.url)
+        rows = page.locator("#rows tr")
+        expect(rows).to_have_count(15)
+        rows.nth(1).tap()
+        rows.nth(3).tap()
+        expect(page.locator("#selectedCount")).to_have_text("2")
+        rows.nth(1).tap()
+        expect(page.locator("#rows button[aria-pressed=true]")).to_have_text(["Keys 03"])

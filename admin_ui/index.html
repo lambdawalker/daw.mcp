@@ -13,6 +13,7 @@
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-13v16m4-11v6"/></symbol>
     <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></symbol>
     <symbol id="folder" viewBox="0 0 24 24"><path d="M2 18V6q0-2 2-2h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"/></symbol>
     <symbol id="refresh" viewBox="0 0 24 24"><path d="M21 4v6h-6M3 20v-6h6M21 10A9 9 0 0 0 4 8m-1 6a9 9 0 0 0 17 2"/></symbol>
     <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
     <symbol id="instrument" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16m6-16v16"/><path d="M9 6v6m6-6v6" stroke-width="3.6"/></symbol>
@@ -40,6 +41,7 @@
         <p>Choose which VST3 instruments the render API can use.</p>
       </div>
       <div class="actions">
+        <button id="export" aria-haspopup="dialog" title="Export all plugins" disabled><svg><use href="#download"/></svg>Export</button>
         <button id="folders"><svg><use href="#folder"/></svg>Scan folders</button>
         <button class="primary" id="rescan"><svg><use href="#refresh"/></svg>Rescan</button>
       </div>
@@ -70,12 +72,10 @@
         </div>
         <div class="scroll">
           <table aria-label="Plugin list" aria-describedby="selectionHelp">
-            <thead><tr><th>
-              <div class="identity">
-                <label class="pick"><input type="checkbox" id="checkAll" aria-label="Select available plugins in these results" disabled></label>
-                Plugin
-              </div>
-            </th><th>Type</th><th>Alias</th><th>Access</th></tr></thead>
+            <thead><tr>
+              <th>Plugin <button id="selectAll" disabled>Select all</button></th>
+              <th>Type</th><th>Alias</th><th>Access</th>
+            </tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <div id="empty" class="empty" hidden>
@@ -129,6 +129,18 @@
     <button role="menuitem" id="menuSelectAll">Select all available<kbd>Ctrl+A</kbd></button>
     <button role="menuitem" id="menuClear" data-action="#clearSelection">Clear selection<kbd>Esc</kbd></button>
   </div>
+  <dialog id="exportDialog" aria-labelledby="exportTitle" aria-describedby="exportSummary">
+    <div class="line">
+      <h2 id="exportTitle">Export plugin list</h2>
+      <button aria-label="Close" data-close><svg><use href="#close"/></svg></button>
+    </div>
+    <p id="exportSummary"></p>
+    <p>Both formats include local installation paths. Check them before sharing the file.</p>
+    <div class="actions">
+      <button data-format="json"><svg><use href="#download"/></svg>Download JSON</button>
+      <button data-format="csv" class="primary"><svg><use href="#download"/></svg>Download CSV</button>
+    </div>
+  </dialog>
   <dialog id="locations" aria-labelledby="locationsTitle">
     <div class="line"><h2 id="locationsTitle">Scan folders</h2><button aria-label="Close" data-close><svg><use href="#close"/></svg></button></div>
     <p>Current scan locations</p>
