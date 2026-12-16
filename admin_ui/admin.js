@@ -281,10 +281,7 @@ function select(p, scroll = false) {
   if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $(".inspector").scrollIntoView();
 }
 
-function pluginRow(p) {
-  const row = node("tr");
-  row.id = p.id;
-  const identity = node("div", undefined, "identity");
+function pluginTile(p) {
   const tile = node("span", undefined, "tile " + p.displayKind + (p.info ? " catalog" : ""));
   if (p.info) {
     const ns = "http://www.w3.org/2000/svg";
@@ -296,6 +293,14 @@ function pluginRow(p) {
     graphic.append(path);
     tile.append(graphic);
   } else tile.append(icon(p.displayKind));
+  return tile;
+}
+
+function pluginRow(p) {
+  const row = node("tr");
+  row.id = p.id;
+  const identity = node("div", undefined, "identity");
+  const tile = pluginTile(p);
   const name = node("button", p.name);
   name.title = p.description ? p.name + " · " + p.description : p.name;
   const labels = node("div");
@@ -724,7 +729,7 @@ function drawReport(work) {
 }
 
 async function request(endpoint, options) {
-  if (!secret) throw new Error("Open the private link from the admin launcher.");
+  if (!secret) throw new Error("Open the private dashboard link from the host console.");
   const headers = { Authorization: "Bearer " + secret };
   if (options) headers["Content-Type"] = "application/json";
   else headers["X-Catalog-Revision"] = String(revision);

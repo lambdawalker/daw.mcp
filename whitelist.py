@@ -91,6 +91,8 @@ def _update_yaml(
     codec.indent(mapping=2, sequence=4, offset=2)
     try:
         document = codec.load(raw.decode("utf-8"))
+        if document.get("parallel_loads") != expected.parallel_loads:
+            document["parallel_loads"] = expected.parallel_loads
         active = document["instruments"]
         inactive = document.setdefault("disabled_instruments", {})
         for alias in aliases:
@@ -284,6 +286,24 @@ class Whitelist:
         with self._lock:
             self._limit = check_limits()["auto"] if parallel_checks is None else parallel_checks
             self._dispatch()
+            return self._view()
+
+    def set_parallel_loads(self, limit: int | None):
+        """Persist the choice so the next startup can use it before a browser connects."""
+        with self._lock:
+            raw = self._read()
+            if self.raw and self.raw != raw:
+                raise HTTPException(409, "Configuration changed. Rescan before editing.")
+            try:
+                settings = parse_config(raw, self.path)
+            except (ValueError, yaml.YAMLError) as exc:
+                raise HTTPException(
+                    409, "Fix config.yaml before changing startup settings."
+                ) from exc
+            if settings.parallel_loads != limit:
+                self.raw = raw
+                settings.parallel_loads = limit
+                self._save(_update_yaml(raw, [], False, settings, self.path), [])
             return self._view()
 
     def open_editor(self, key: str, member: int | None = None) -> dict:

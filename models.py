@@ -28,6 +28,10 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+class LoadSelection(StrictModel):
+    aliases: list[Alias] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
+
+
 class Part(StrictModel):
     instrument_id: Alias
     gain_db: GainDb = 0.0
@@ -136,6 +140,7 @@ class Settings(StrictModel):
     max_parts: int = Field(default=16, ge=1, le=64)
     max_duration_seconds: float = Field(default=180.0, gt=0, le=600)
     max_tail_seconds: float = Field(default=5.0, ge=0, le=30)
+    parallel_loads: int | None = Field(default=None, ge=1, le=8)
     render_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
     max_saved_bytes: int = Field(default=1_073_741_824, ge=0)
     max_saved_files: int = Field(default=256, ge=0)

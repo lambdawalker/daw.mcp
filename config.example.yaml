@@ -6,7 +6,8 @@ max_events: 60000
 max_parts: 16
 max_duration_seconds: 180.0  # Entire file including trailing rests and tail
 max_tail_seconds: 5.0
-render_timeout_seconds: 300.0  # Also bounds startup
+parallel_loads: null  # Auto uses 60% of available logical CPUs. Set 1–8 to override.
+render_timeout_seconds: 300.0  # Per render, including first use, or per load request
 max_saved_bytes: 1073741824    # Set either storage cap to 0 to disable JSON saves
 max_saved_files: 256
 master:

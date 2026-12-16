@@ -6,6 +6,7 @@ import multiprocessing
 import os
 from multiprocessing.connection import Connection
 from threading import Lock
+from time import monotonic
 
 from midi import InvalidRender
 from models import RenderOptions, Settings
@@ -42,6 +43,19 @@ def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> N
             reply(200, engine.catalog())
             continue
         try:
+            if len(request) == 4:
+                # The pool already validated the entire score. Keep native state,
+                # reset and synthesis on this same process's main thread.
+                import numpy as np
+
+                alias, messages, values, frames = request
+                slot = engine.slots[alias]
+                slot.reset()
+                audio = slot.synthesize(messages, values, frames, engine.settings.sample_rate)
+                reply(200, None)
+                pipe.send_bytes(memoryview(np.ascontiguousarray(audio, dtype=np.float32)).cast("B"))
+                del audio
+                continue
             wav, metrics = engine.render(*request)
         except InvalidRender as exc:
             reply(422, str(exc))
@@ -79,8 +93,10 @@ class RenderWorker:
     def alive(self) -> bool:
         return not self._pipe.closed and self._process.is_alive()
 
-    def _receive(self) -> tuple[int, object]:
-        if not self._pipe.poll(self.settings.render_timeout_seconds):
+    def _receive(self, timeout: float | None = None) -> tuple[int, object]:
+        if not self._pipe.poll(
+            self.settings.render_timeout_seconds if timeout is None else timeout
+        ):
             # A timed-out plugin cannot be safely reused. Stop it before
             # closing the receiving end, even if it is about to reply.
             self._process.kill()
@@ -94,9 +110,41 @@ class RenderWorker:
         with self._lock:
             try:
                 self._pipe.send(settings)
-                _, self.catalog = self._receive()
+                _, self.catalog = self._receive(settings.render_timeout_seconds)
                 self.settings = settings
+            except TimeoutError:
+                self.close()
+                raise
             except (EOFError, OSError, ValueError) as exc:
+                self.close()
+                raise WorkerUnavailable from exc
+
+    def synthesize(self, alias, messages, values, frames, deadline):
+        """Return one stereo float32 route, with no per-worker limiting or quantization."""
+        import numpy as np
+
+        with self._lock:
+            if not self.alive:
+                raise WorkerUnavailable
+            try:
+                if monotonic() >= deadline:
+                    raise TimeoutError("Render timed out")
+                self._pipe.send((alias, messages, values, frames))
+                status, _ = self._receive(max(0, deadline - monotonic()))
+                if status != 200:
+                    raise WorkerUnavailable
+                size = frames * 2 * 4
+                raw = self._pipe.recv_bytes(maxlength=size)
+                return np.frombuffer(raw, dtype=np.float32).reshape(2, frames).copy()
+            except TimeoutError:
+                self.close()
+                raise
+            except (
+                EOFError,
+                OSError,
+                ValueError,
+                WorkerUnavailable,
+            ) as exc:
                 self.close()
                 raise WorkerUnavailable from exc
 

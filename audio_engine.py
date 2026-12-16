@@ -16,7 +16,7 @@ from instruments import (
     open_instrument,
     validate_values,
 )
-from midi import Event, InvalidRender, parse_midi
+from midi import Event, InvalidRender, Score, parse_midi
 from models import Instrument, Parameters, Part, RenderOptions, Settings
 
 log = logging.getLogger(__name__)
@@ -145,13 +145,6 @@ class AudioEngine:
                 self.slots[alias] = Slot.load(spec, settings.sample_rate)
             except Exception:
                 log.exception("Instrument %s is unavailable", alias)
-        master = settings.master
-        self.ceiling = 10 ** (master.ceiling_db / 20)
-        self.limiter = (
-            pb.Limiter(threshold_db=master.ceiling_db, release_ms=master.limiter_release_ms)
-            if master.limiter_release_ms is not None
-            else None
-        )
 
     def catalog(self) -> dict:
         return {
@@ -167,52 +160,64 @@ class AudioEngine:
         }
 
     def render(self, data: bytes, options: RenderOptions) -> tuple[bytes, dict]:
-        score = parse_midi(data, options, self.settings)
-        # Complete all validation (including muted or unmatched routes) before
-        # calling reset, changing a parameter or allocating audio buffers.
-        aliases = {part.instrument_id for part in options.parts().values()}
-        if aliases - self.settings.instruments.keys():
-            raise InvalidRender("Unknown instrument")
-        if aliases - self.slots.keys():
+        score = prepare_score(data, options, self.settings)
+        if {part.instrument_id for part in options.parts().values()} - self.slots.keys():
             raise InstrumentUnavailable
-        if options.parameters.keys() - aliases:
-            raise InvalidRender("Parameters supplied for an unrouted instrument")
         for alias, values in options.parameters.items():
             validate_values(self.slots[alias].schema, values)
-
         for slot in self.slots.values():
             slot.reset()
-        if self.limiter is not None:
-            self.limiter.reset()
-
-        rate = self.settings.sample_rate
-        mix = np.zeros((2, score.frames), dtype=np.float32)
         used = set()
-        silent_parts = []
-        for part, messages in score.parts:
-            alias = part.instrument_id
+
+        def synthesize(alias, messages):
             slot = self.slots[alias]
             if alias in used:
                 slot.reset()
             used.add(alias)
-            audio = slot.synthesize(messages, options.parameters.get(alias, {}), score.frames, rate)
-            if len(score.parts) > 1 and peak(audio) < SILENCE_PEAK:
-                silent_parts.append(alias)
-            mix_part(mix, audio, part)
-            del audio  # Keep only the running stereo sum between routes.
+            return slot.synthesize(
+                messages, options.parameters.get(alias, {}), score.frames, self.settings.sample_rate
+            )
 
-        pre_peak = peak(mix)
-        if self.limiter is not None and pre_peak > self.ceiling:
-            mix = self.limiter(mix, rate, reset=False)
-        maximum = peak(mix)
-        if maximum > self.ceiling:
-            mix *= self.ceiling / maximum
-        metrics = analyze(mix, rate, pre_peak)
-        if silent_parts:
-            metrics["warnings"].append("Near-silent routes: " + ", ".join(silent_parts))
-        output = io.BytesIO()
-        with AudioFile(
-            output, "w", rate, 2, bit_depth=self.settings.bit_depth, format="wav"
-        ) as wav:
-            wav.write(mix)
-        return output.getvalue(), metrics
+        return mix_score(score, self.settings, synthesize)
+
+
+def prepare_score(data: bytes, options: RenderOptions, settings: Settings) -> Score:
+    """Validate the MIDI and routing before starting any native loads."""
+    score = parse_midi(data, options, settings)
+    aliases = {part.instrument_id for part in options.parts().values()}
+    if aliases - settings.instruments.keys():
+        raise InvalidRender("Unknown instrument")
+    if options.parameters.keys() - aliases:
+        raise InvalidRender("Parameters supplied for an unrouted instrument")
+    return score
+
+
+def mix_score(score: Score, settings: Settings, synthesize) -> tuple[bytes, dict]:
+    """Apply per-route gain and pan before a single master bus and PCM conversion."""
+    rate = settings.sample_rate
+    mix = np.zeros((2, score.frames), dtype=np.float32)
+    silent_parts = []
+    for part, messages in score.parts:
+        alias = part.instrument_id
+        audio = synthesize(alias, messages)
+        if len(score.parts) > 1 and peak(audio) < SILENCE_PEAK:
+            silent_parts.append(alias)
+        mix_part(mix, audio, part)
+        del audio
+
+    master = settings.master
+    ceiling = 10 ** (master.ceiling_db / 20)
+    pre_peak = peak(mix)
+    if master.limiter_release_ms is not None and pre_peak > ceiling:
+        limiter = pb.Limiter(threshold_db=master.ceiling_db, release_ms=master.limiter_release_ms)
+        mix = limiter(mix, rate, reset=False)
+    maximum = peak(mix)
+    if maximum > ceiling:
+        mix *= ceiling / maximum
+    metrics = analyze(mix, rate, pre_peak)
+    if silent_parts:
+        metrics["warnings"].append("Near-silent routes: " + ", ".join(silent_parts))
+    output = io.BytesIO()
+    with AudioFile(output, "w", rate, 2, bit_depth=settings.bit_depth, format="wav") as wav:
+        wav.write(mix)
+    return output.getvalue(), metrics

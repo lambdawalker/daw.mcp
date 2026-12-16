@@ -34,7 +34,7 @@ class ApiTest(unittest.TestCase):
             alive=True, catalog=engine.catalog(), render=Mock(side_effect=engine.render)
         )
         self.enterContext(patch.object(server, "read_config", return_value=self.settings))
-        self.enterContext(patch.object(server, "RenderWorker", return_value=self.worker))
+        self.enterContext(patch.object(server, "RenderPool", return_value=self.worker))
         self.client = self.enterContext(
             TestClient(server.app, headers={"Authorization": f"Bearer {token}"})
         )
