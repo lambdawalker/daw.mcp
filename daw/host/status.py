@@ -6,8 +6,8 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-from models import Settings
-from whitelist import check_limits
+from daw.config.models import Settings
+from daw.config.parallel import check_limits
 
 
 class HostStatus:
@@ -18,6 +18,7 @@ class HostStatus:
         self._activity = deque(maxlen=40)
         self._active = None
         self._limit = None
+        self._audio = {}
         self._limits = check_limits()
         self._batch = set()
         self._started = self._finished = 0
@@ -29,9 +30,12 @@ class HostStatus:
     def listening(self):
         return bool(self.address or self.invite_error)
 
-    def begin(self, settings: Settings):
+    def begin(self, settings: Settings, *, keep_instruments: bool = False):
         with self._lock:
             self._limit = settings.parallel_loads
+            self._audio = {"sample_rate": settings.sample_rate, "bit_depth": settings.bit_depth}
+            if keep_instruments:
+                return
             self._batch.clear()
             self._items = {
                 name: {
@@ -108,6 +112,7 @@ class HostStatus:
             else:
                 phase = "ready"
             return {
+                **self._audio,
                 "phase": phase,
                 "address": self.address,
                 "adapter": self.adapter,
@@ -136,6 +141,7 @@ class ActivityLog:
         if scope["type"] != "http" or scope["path"] not in {
             "/session",
             "/health",
+            "/limits",
             "/catalog",
             "/instruments",
             "/instruments/load",

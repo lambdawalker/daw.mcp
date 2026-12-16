@@ -4,7 +4,7 @@ import mido
 import numpy as np
 from mido import Message, MetaMessage
 
-from models import Settings
+from daw.config.models import Settings
 
 
 def settings(**kwargs):

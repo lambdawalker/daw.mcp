@@ -9,11 +9,12 @@ from unittest.mock import Mock, patch
 import numpy as np
 from pedalboard.io import AudioFile
 
-from audio_engine import AudioEngine, InstrumentUnavailable, analyze
-from instruments import Parameter, open_instrument
-from midi import InvalidRender
-from models import RenderOptions, read_config
-from save_patch import capture_patch
+from daw.config.files import read_config
+from daw.plugins.instruments import Parameter, open_instrument
+from daw.plugins.save_patch import capture_patch
+from daw.render.engine import AudioEngine, InstrumentUnavailable, analyze
+from daw.render.midi import InvalidRender
+from daw.render.requests import RenderOptions
 from tests.fixtures import Synth, ensemble, melody, settings, smf
 
 
@@ -21,7 +22,7 @@ class AudioTest(unittest.TestCase):
     def setUp(self):
         self.piano, self.bass = Synth(), Synth()
         self.loader = self.enterContext(
-            patch("audio_engine.open_instrument", side_effect=[self.piano, self.bass])
+            patch("daw.render.engine.open_instrument", side_effect=[self.piano, self.bass])
         )
         self.engine = AudioEngine(settings())
         self.data = smf(melody())
@@ -123,9 +124,10 @@ class AudioTest(unittest.TestCase):
     def test_degraded_catalog(self):
         with (
             patch(
-                "audio_engine.open_instrument", side_effect=[self.piano, ImportError("C:/private")]
+                "daw.render.engine.open_instrument",
+                side_effect=[self.piano, ImportError("C:/private")],
             ),
-            self.assertLogs("audio_engine", level="ERROR"),
+            self.assertLogs("daw.render.engine", level="ERROR"),
         ):
             engine = AudioEngine(settings())
         self.assertEqual(engine.catalog()["bass"], {"loaded": False, "parameters": {}})
@@ -143,21 +145,24 @@ class PatchTest(unittest.TestCase):
                 "  piano: {vst3: a.vst3, preset: a.vstpreset, state: a.vststate}",
                 "  piano: {vst3: a.vst3, fx: [{type: other}]}",
             ):
-                config.write_text("instruments:\n" + spec, encoding="utf-8")
+                config.with_name("instruments.yaml").write_text(
+                    "instruments:\n" + spec, encoding="utf-8"
+                )
                 with self.subTest(spec=spec), self.assertRaises(ValueError):
                     read_config(config)
 
     def test_config_and_patch_round_trip(self):
-        self.assertEqual(len(read_config(Path("config.example.yaml")).instruments), 4)
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "config.yaml"
-            config.write_text("instruments:\n  piano: {vst3: piano.vst3, state: patch.vststate}\n")
+            config.with_name("instruments.yaml").write_text(
+                "instruments:\n  piano: {vst3: piano.vst3, state: patch.vststate}\n"
+            )
             cfg = read_config(config)
             plugin = Mock(is_instrument=True, raw_state=b"before")
             plugin.show_editor.side_effect = lambda: setattr(plugin, "raw_state", b"after")
             with (
-                patch("save_patch.read_config", return_value=cfg),
-                patch("instruments.VST3Plugin", return_value=plugin),
+                patch("daw.plugins.save_patch.read_library", return_value=cfg),
+                patch("daw.plugins.instruments.VST3Plugin", return_value=plugin),
             ):
                 target = capture_patch("piano")
                 plugin.show_editor.assert_called_once()

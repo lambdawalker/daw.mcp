@@ -9,15 +9,18 @@ import numpy as np
 import pedalboard as pb
 from pedalboard.io import AudioFile
 
-from instruments import (
+from daw.config.models import Settings
+from daw.plugins.instruments import (
     Parameter,
     apply_values,
     inspect_parameters,
     open_instrument,
     validate_values,
 )
-from midi import Event, InvalidRender, Score, parse_midi
-from models import Instrument, Parameters, Part, RenderOptions, Settings
+from daw.plugins.models import Instrument
+from daw.render.midi import Event, InvalidRender, Score, parse_midi
+from daw.render.requests import Part, RenderOptions
+from daw.schema import Parameters
 
 log = logging.getLogger(__name__)
 SILENCE_PEAK = 1e-4

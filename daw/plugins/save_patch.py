@@ -5,12 +5,12 @@ import os
 import tempfile
 from pathlib import Path
 
-from instruments import open_instrument
-from models import read_config
+from daw.config.files import read_library
+from daw.plugins.instruments import open_instrument
 
 
 def capture_patch(instrument_id: str, overwrite: bool = False) -> Path:
-    spec = read_config().instruments.get(instrument_id)
+    spec = read_library().instruments.get(instrument_id)
     if spec is None or not spec.state:
         raise ValueError("Choose a configured instrument with a .vststate destination in 'state'")
     target = Path(spec.state)

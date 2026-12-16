@@ -19,9 +19,21 @@ The renderer reads the whitelist at startup **without loading any VSTs**. The **
 
 The render API listens on one private IPv4 address on port `8765` by default. The dashboard has its own credential and stays on `127.0.0.1:8766`. Use `--admin-port 0` for a free dashboard port or `--no-browser` to open the private console link yourself. The VM's API token cannot administer the host.
 
+### Render settings
+
+Open **Settings** in the private dashboard and choose **Save changes**. A running render finishes with its original settings. The next request uses the saved values without restarting the server. **Restore defaults** fills the form for review. **Discard changes** reloads the saved values.
+
+- **Maximum duration** limits the length of the output WAV in seconds. The default is 180 and the maximum is 600. Count the entire MIDI timeline, including unselected tracks, trailing rests and the audio tail. For a five-minute MIDI file with the default one-second tail, enter **301** or more. The preview shows how much MIDI fits.
+- **Maximum tail** caps the extra audio after the MIDI ends. The default tail is the smaller of one second and this cap. Set the cap to zero to omit the tail.
+- **Render timeout** limits elapsed processing time, including any first-use instrument loads. The default is 300 seconds and the maximum is 3600. Increase this if a large arrangement takes too long to process.
+- **Audio output** sets the sample rate, WAV bit depth, peak ceiling and optional limiter release. A sample rate change releases warm instruments. They reload on demand.
+- **MIDI input** controls the upload size and the number of events and parts. **Saved renders** controls file count and total bytes for JSON responses. A zero value for either storage limit disables new saves and keeps existing files.
+
+The host stores render settings and parallel loads in `config.yaml`. The independent `instruments.yaml` holds enabled and disabled aliases, plugins, patches, parameters and effects. A fresh checkout can start without either file. Each is created on its first change. The launcher splits an existing combined `config.yaml` automatically before startup, preserving the original in `config.yaml.bak`. It stops if the migration would overwrite a conflicting library or backup. Keep these local files private.
+
 ### Plugin library
 
-Choose **Plugin library** to manage access. A fresh checkout can start without `config.yaml`. Approving an instrument or saving a load limit creates the file.
+Choose **Plugin library** to manage access. Enabling and disabling instruments only updates `instruments.yaml`. You can edit render settings while a plugin check is in progress.
 
 1. Search by plugin, vendor, alias, category or description. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
 2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Plugins that declare themselves as effects are view-only. Legacy VST2 DLLs are outside this host's scope.
@@ -84,9 +96,9 @@ Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold S
 
 ### Patches and manual configuration
 
-For manual setup, copy `config.example.yaml` to `config.yaml` if it does not exist. Remove unused aliases and set exact local `vst3` paths. Use `plugin_name` to select one instrument inside a bundle. For Windows bundles the host resolves the matching x64 module inside the configured directory. Relative paths resolve beside the config file.
+For manual setup, use `config.example.yaml` as a template for `config.yaml` and `instruments.example.yaml` for `instruments.yaml`. Keep existing files if present. Remove unused example aliases and set exact local `vst3` paths before starting the host. Use `plugin_name` to select one instrument inside a bundle. For Windows bundles the host resolves the matching x64 module inside the configured directory. Relative paths resolve beside `instruments.yaml`.
 
-- For GUI samplers, set `state: 'patches\piano.vststate'` and run `uv run --locked --no-dev save_patch.py piano` on the interactive desktop. Choose the sound, wait for samples to load, then close the editor. Use `--overwrite` to edit an existing capture.
+- For GUI samplers, set `state: 'patches\piano.vststate'` and run `uv run --locked --no-dev python -m daw.plugins.save_patch piano` on the interactive desktop. Choose the sound, wait for samples to load, then close the editor. Use `--overwrite` to edit an existing capture.
 - Alternatively, use `preset` for a local `.vstpreset` or omit both for the factory sound. Optional `defaults` override patch parameters. Use `expose` to allow only selected parameter names, or `[]` to disable tweaks. Omission exposes usable controls.
 - Keep the config, patches and plugin directories inaccessible to the VM. Use a dedicated non-admin Windows account. For JSON saves, grant it write access to `C:\MIDIAirlock\renders`. Keep that directory local and private.
 
@@ -163,12 +175,15 @@ session = requests.post(
 )
 session.raise_for_status()
 headers = {"Authorization": "Bearer " + session.json()["access_token"]}
+response = requests.get(url + "/limits", headers=headers, allow_redirects=False, timeout=10)
+response.raise_for_status()
+limits = response.json()
 options = {
     "channels": {
         "0": "piano",
         "1": {"instrument_id": "strings", "gain_db": -4.0, "pan": 0.25},
     },
-    "tail_seconds": 2.0,
+    "tail_seconds": min(2.0, limits["max_tail_seconds"]),
     "response_mode": "wav",
 }
 with Path("take.mid").open("rb") as midi:
@@ -178,7 +193,7 @@ with Path("take.mid").open("rb") as midi:
         files={"midi": ("take.mid", midi, "audio/midi")},
         data={"config": json.dumps(options)},
         allow_redirects=False,
-        timeout=(5, 320),
+        timeout=(5, limits["render_timeout_seconds"] + 20),
     )
 response.raise_for_status()
 Path("take.wav").write_bytes(response.content)
@@ -188,7 +203,8 @@ print(json.loads(response.headers["X-Audio-Metrics"]))
 ## API
 
 - `GET /ai` is a public plain-text prompt. It contains no credentials, catalog or host settings. The fragment after `#` stays in the original link. The agent reads it there and sends the invitation as `Authorization: Bearer <invitation>` to `POST /session` with an empty body. HTTP 201 returns `access_token`, `token_type` and `expires_in` in seconds.
-- `GET /health`, `GET /catalog`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
+- `GET /health`, `GET /limits`, `GET /catalog`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
+- `GET /limits` reports the current maximum duration, default and maximum tails, processing timeout, MIDI size, event and part limits, sample rate, bit depth and whether JSON saves are enabled. The AI can check these values before rendering. Only the private dashboard can edit settings.
 - `GET /catalog?status=disabled&kind=instrument&q=strings` searches installed instruments that could be enabled. Omit the filters for the full library. The optional `q` matches words in names, developers, categories and descriptions. Filter `kind` by `instrument`, `effect`, `utility`, `host` or `unknown`, and `status` by `enabled`, `disabled`, `checking`, `failed` or `missing`.
 - Catalog pages include `scope`, `total`, `plugins` and `next_offset`. Use `limit` (default 50, maximum 100) and pass `next_offset` as `offset` until it is null. Entries include plugin metadata, `kind_source`, presence and enablement. Only enabled rows include a usable alias. Paths, presets, inactive aliases and dashboard action IDs stay on the host.
 - `GET /health` distinguishes `available_instruments` from `loaded_instruments`. A healthy idle server can report empty `loaded_instruments`. `GET /instruments` returns each alias with `status`, `loaded` and `parameters`. Both reads leave idle instruments unloaded.
@@ -212,9 +228,11 @@ The defaults accept type 0/1 PPQN MIDI up to 1 MiB, 256 tracks, 60,000 events an
 
 A single HTTP worker coordinates isolated native processes. Each process owns its plugins and performs initialization, resets, state restoration and synthesis on its main thread. The mixer combines unquantized stereo routes in order before applying master processing and encoding one WAV. Renders remain serialized. Unchanged instruments stay warm across whitelist edits. Removing an alias releases its slot and changing the sample rate invalidates all warm slots. The first render includes any required loads in its timeout budget. [Pedalboard can internally recreate a native instrument](https://github.com/spotify/pedalboard/blob/v0.9.26/pedalboard/ExternalPlugin.h#L1094-L1106) during `reset()`, so sample reload cost depends on the plugin. The process isolates crashes but has the Windows account's privileges. Trust only locally vetted plugins and patches.
 
-Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), inspect the failed instrument in **Server**. Retry after resolving any plugin or license issue. Restart after replacing a patch or plugin file at the same path. If the config is missing or invalid, the render API returns `503` until it is corrected.
+Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), inspect the failed instrument in **Server**. Retry after resolving any plugin or license issue. Restart after replacing a patch or plugin file at the same path. While either file is invalid, the running render API returns `503` until it is corrected. A missing settings file uses the defaults. A missing instrument file leaves the library empty.
 
 ## Development
+
+Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The root shell and batch launchers invoke `daw.host.launcher`.
 
 ```powershell
 uv sync --locked

@@ -9,6 +9,7 @@
   <script src="/plugin_catalog.js" defer></script>
   <script src="/plugin_filters.js" defer></script>
   <script src="/admin.js" defer></script>
+  <script src="/settings.js" defer></script>
   <script src="/server.js" defer></script>
 </head>
 <body>
@@ -39,6 +40,7 @@
       <nav class="host-tabs" aria-label="Host" hidden>
         <button id="toServer" aria-controls="serverView" aria-pressed="true"><i id="hostLight"></i>Server</button>
         <button id="toLibrary" aria-controls="libraryView" aria-pressed="false">Plugin library</button>
+        <button id="toSettings" aria-controls="settingsView" aria-pressed="false">Settings</button>
       </nav>
       <span id="audio"></span>
       <span class="local" title="Only this computer can access the dashboard"><svg><use href="#shield"/></svg>Local admin</span>
@@ -116,6 +118,98 @@
       <p>The AI can browse scanned plugins and render enabled instruments. Only you can enable a plugin.</p>
       <input id="inviteUrl" readonly aria-label="One-use AI link">
     </dialog>
+  </main>
+  <main id="settingsView" class="wrap" hidden>
+    <div class="title">
+      <div>
+        <h1>Render settings</h1>
+        <p>Changes apply to the next request. A render in progress keeps its current settings.</p>
+      </div>
+      <button id="resetSettings" type="button" disabled><svg><use href="#refresh"/></svg>Restore defaults</button>
+    </div>
+    <form id="settingsForm" novalidate>
+      <fieldset id="settingsFields" disabled>
+        <section class="panel" aria-labelledby="timeHeading">
+          <h2 id="timeHeading"><svg><use href="#clock"/></svg>Render timing</h2>
+          <div class="setting-row">
+            <label for="max_duration_seconds">Maximum duration
+              <small>Includes all tracks, rests and the audio tail. Up to 10 minutes.</small>
+            </label>
+            <div class="setting-value"><input id="max_duration_seconds" type="number" min="0" max="600" step="any" required><span>sec</span></div>
+          </div>
+          <div class="duration-guide">
+            <strong id="durationPreview"></strong>
+            <span id="timelinePreview"></span>
+          </div>
+          <div class="setting-row">
+            <label for="max_tail_seconds">Maximum tail
+              <small>Extra audio after the last MIDI event, up to 30 seconds.</small>
+            </label>
+            <div class="setting-value"><input id="max_tail_seconds" type="number" min="0" max="30" step="any" required><span>sec</span></div>
+          </div>
+          <div class="setting-row">
+            <label for="render_timeout_seconds">Render timeout
+              <small>Time allowed for loading and processing, up to 1 hour.</small>
+            </label>
+            <div class="setting-value"><input id="render_timeout_seconds" type="number" min="0" max="3600" step="any" required><span>sec</span></div>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="audioHeading">
+          <h2 id="audioHeading"><svg><use href="#wave"/></svg>Audio output</h2>
+          <div class="setting-row">
+            <label for="sample_rate">Sample rate
+              <small>Changing this reloads instruments on next use.</small>
+            </label>
+            <div class="setting-value"><input id="sample_rate" type="number" min="8000" max="96000" required list="rates"><span>Hz</span></div>
+            <datalist id="rates"><option value="44100"><option value="48000"><option value="88200"><option value="96000"></datalist>
+          </div>
+          <div class="setting-row">
+            <label for="bit_depth">Bit depth<small>PCM resolution of the stereo WAV.</small></label>
+            <select id="bit_depth"><option value="16">16 bit</option><option value="24">24 bit</option></select>
+          </div>
+          <div class="setting-row">
+            <label for="ceiling_db">Peak ceiling<small>Maximum output peak, from −24 to −0.01 dB.</small></label>
+            <div class="setting-value"><input id="ceiling_db" type="number" min="-24" max="-0.01" step="any" required><span>dB</span></div>
+          </div>
+          <div class="setting-row">
+            <label for="limiter_release_ms">Limiter release<small>Leave blank to use peak protection only.</small></label>
+            <div class="setting-value"><input id="limiter_release_ms" type="number" min="0" max="5000" step="any" placeholder="Off"><span>ms</span></div>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="inputHeading">
+          <h2 id="inputHeading"><svg><use href="#instrument"/></svg>MIDI input</h2>
+          <div class="setting-row">
+            <label for="max_midi_bytes">Maximum MIDI size<small id="sizePreview"></small></label>
+            <div class="setting-value"><input id="max_midi_bytes" type="number" min="1" max="1048576" required><span>bytes</span></div>
+          </div>
+          <div class="setting-row">
+            <label for="max_events">Maximum events<small>Across all tracks, up to 150,000 events.</small></label>
+            <div class="setting-value"><input id="max_events" type="number" min="1" max="150000" required></div>
+          </div>
+          <div class="setting-row">
+            <label for="max_parts">Maximum parts<small>Up to 64 instrument routes per render.</small></label>
+            <div class="setting-value"><input id="max_parts" type="number" min="1" max="64" required></div>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="storageHeading">
+          <h2 id="storageHeading"><svg><use href="#folder"/></svg>Saved renders</h2>
+          <div class="setting-row">
+            <label for="max_saved_bytes">Storage limit<small id="spacePreview"></small></label>
+            <div class="setting-value"><input id="max_saved_bytes" type="number" min="0" required><span>bytes</span></div>
+          </div>
+          <div class="setting-row">
+            <label for="max_saved_files">Maximum files<small>Applies to WAV files saved on the host.</small></label>
+            <div class="setting-value"><input id="max_saved_files" type="number" min="0" required></div>
+          </div>
+          <p class="storage-note">Set either limit to zero to disable saves for JSON responses. WAV streaming stays available, and existing files are kept.</p>
+        </section>
+      </fieldset>
+      <div class="settings-actions">
+        <p id="settingsMessage" role="status"></p>
+        <button id="reloadSettings" type="button" disabled>Reload</button>
+        <button id="saveSettings" class="primary" type="submit" disabled><svg><use href="#check"/></svg>Save changes</button>
+      </div>
+    </form>
   </main>
   <main id="libraryView" class="wrap">
     <div class="title">

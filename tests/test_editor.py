@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from admin import create_admin
-from plugin_editor import Editor, _show
-from vst_inventory import Plugin, clean_metadata
-from whitelist import Whitelist
+from daw.api.admin import create_admin
+from daw.plugins.editor import Editor, _show
+from daw.plugins.inventory import Plugin, clean_metadata
+from daw.plugins.whitelist import Whitelist
 
 
 def simulated_window(pipe, plugin, stamp, member):
@@ -85,9 +85,11 @@ class EditorTest(unittest.TestCase):
         self.file.touch()
         self.other = self.folder / "Other.vst3"
         self.other.touch()
-        self.cfg = self.folder / "config.yaml"
+        self.cfg = self.folder / "instruments.yaml"
         self.library = Whitelist(self.cfg)
-        self.enterContext(patch("whitelist.standard_folders", return_value=[self.folder]))
+        self.enterContext(
+            patch("daw.plugins.whitelist.standard_folders", return_value=[self.folder])
+        )
         self.token = secrets.token_urlsafe(24)
         origin = "http://127.0.0.1:8766"
         self.client = self.enterContext(
@@ -113,7 +115,7 @@ class EditorTest(unittest.TestCase):
             time.sleep(0.025)
 
     def test_only_scanned_current_files_on_local_authenticated_route(self):
-        with patch("whitelist.Editor") as start:
+        with patch("daw.plugins.whitelist.Editor") as start:
             for payload, status in [
                 ({"id": "x" * 24}, 409),
                 ({"id": self.key, "path": str(self.file)}, 422),
@@ -138,11 +140,11 @@ class EditorTest(unittest.TestCase):
         self.assertFalse(self.cfg.exists())
 
     def test_isolated_effect_editor_and_metadata_do_not_grant_access(self):
-        self.enterContext(patch("plugin_editor._show", simulated_window))
+        self.enterContext(patch("daw.plugins.editor._show", simulated_window))
         close = self.file.with_suffix(".close")
         self.addCleanup(close.touch)
         payload = {"id": self.key}
-        with patch("whitelist.check_instrument") as check:
+        with patch("daw.plugins.whitelist.check_instrument") as check:
             response = self.client.post("/api/editor", json=payload)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["work"]["total"], 0)
@@ -164,11 +166,11 @@ class EditorTest(unittest.TestCase):
         self.assertFalse(self.library.scan(False)["editors"])
 
     def test_native_exit_releases_only_its_own_editor(self):
-        with self.assertLogs(level="ERROR"), patch("plugin_editor._show", exit_before_ready):
+        with self.assertLogs(level="ERROR"), patch("daw.plugins.editor._show", exit_before_ready):
             self.library.open_editor(self.key)
             self.assertIn("Could not load", self.wait_for("failed")["error"])
         self.assertFalse(self.cfg.exists())
-        with patch("whitelist.check_instrument"):
+        with patch("daw.plugins.whitelist.check_instrument"):
             self.library.change(self.key, True, "test")
 
     def test_bundled_plugin_names_and_effect_selection(self):
@@ -180,7 +182,7 @@ class EditorTest(unittest.TestCase):
             choices = json.loads(receive.recv_bytes())["choices"]
         self.assertEqual(choices, ["Plate", "Hall"])
         self.library._editors[stamp] = SimpleNamespace(state={"choices": choices}, busy=False)
-        with patch("whitelist.Editor") as start:
+        with patch("daw.plugins.whitelist.Editor") as start:
             start.return_value.state = {"status": "opening"}
             self.library.open_editor(self.key, 1)
             start.assert_called_once_with(plugin, stamp, choices, "Hall")
@@ -220,7 +222,7 @@ class EditorTest(unittest.TestCase):
 
 class NativeEditorTest(unittest.TestCase):
     def open_sample(self, plugin):
-        with patch("plugin_editor._show", native_window):
+        with patch("daw.plugins.editor._show", native_window):
             editor = Editor(plugin, plugin.fingerprint(), [], None)
             deadline = time.monotonic() + 25
             while editor.busy and time.monotonic() < deadline:

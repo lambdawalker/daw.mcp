@@ -20,12 +20,14 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-import server
-from admin import create_admin
-from models import read_config
+from daw.api import server
+from daw.api.admin import create_admin
+from daw.config.files import read_config
+from daw.config.parallel import available_cores
+from daw.config.store import SettingsStore
+from daw.plugins.inventory import discover, standard_folders
+from daw.plugins.whitelist import Whitelist
 from tests.fixtures import melody, smf
-from vst_inventory import discover, standard_folders
-from whitelist import Whitelist, available_cores
 
 ORIGIN = "http://127.0.0.1:8766"
 
@@ -33,14 +35,16 @@ ORIGIN = "http://127.0.0.1:8766"
 class DashboardTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.cfg = self.folder / "config.yaml"
-        self.library = Whitelist(self.cfg)
+        self.host_path = self.folder / "config.yaml"
+        self.cfg = self.folder / "instruments.yaml"
+        self.store = SettingsStore(self.host_path)
+        self.library = Whitelist(self.cfg, host_settings=self.store.read)
         self.roots = self.enterContext(
-            patch("whitelist.standard_folders", return_value=[self.folder])
+            patch("daw.plugins.whitelist.standard_folders", return_value=[self.folder])
         )
-        self.probe = self.enterContext(patch("whitelist.check_instrument"))
+        self.probe = self.enterContext(patch("daw.plugins.whitelist.check_instrument"))
         self.token = secrets.token_urlsafe(32)
-        self.app = create_admin(self.token, 8766, self.library)
+        self.app = create_admin(self.token, 8766, self.library, settings=self.store)
         self.client = self.enterContext(
             TestClient(
                 self.app,
@@ -79,7 +83,7 @@ class DashboardTest(unittest.TestCase):
         for limit in (3, 1, None):
             response = self.client.post(url, json={"parallel_loads": limit})
             self.assertEqual(response.status_code, 200, response.text)
-            config = read_config(self.cfg)
+            config = read_config(self.host_path)
             self.assertEqual(config.parallel_loads, limit)
             self.assertEqual(list(config.instruments), ["piano"])
             self.assertIn("# Example", self.cfg.read_text())
@@ -87,7 +91,10 @@ class DashboardTest(unittest.TestCase):
 
     def test_parallel_check_limits(self):
         for cores, automatic in [(1, 1), (2, 1), (8, 5), (12, 7), (16, 10), (128, 64)]:
-            with self.subTest(cores=cores), patch("whitelist.available_cores", return_value=cores):
+            with (
+                self.subTest(cores=cores),
+                patch("daw.config.parallel.available_cores", return_value=cores),
+            ):
                 scan = self.client.post("/api/scan", json={}).json()
                 self.assertEqual(
                     scan["check_limits"], {"cores": cores, "auto": automatic, "max_manual": 8}
@@ -159,7 +166,7 @@ class DashboardTest(unittest.TestCase):
             save.assert_called_once()
         self.assertEqual(result["enabled"], ["bass", "synth", "violin"])
         self.assertEqual(result["failed"], {"keys": "Cannot load keys"})
-        self.assertEqual(list(read_config(self.cfg).instruments), result["enabled"])
+        self.assertEqual(list(read_config(self.host_path).instruments), result["enabled"])
         self.assertFalse(any(row["pending"] for row in self.library.progress()["work"]["items"]))
 
     def test_automatic_limit_controls_real_overlap(self):
@@ -168,7 +175,10 @@ class DashboardTest(unittest.TestCase):
         items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
         finish = Event()
         self.probe.side_effect = lambda *_: finish.wait(10)
-        with patch("whitelist.available_cores", return_value=5), ThreadPoolExecutor() as pool:
+        with (
+            patch("daw.config.parallel.available_cores", return_value=5),
+            ThreadPoolExecutor() as pool,
+        ):
             pending = pool.submit(self.enable, items)
             try:
                 self.wait_for_progress(0, ["bass", "keys", "synth"], 4)
@@ -190,7 +200,7 @@ disabled_instruments:
 """,
             encoding="utf-8",
         )
-        saved = read_config(self.cfg).disabled_instruments["keys"]
+        saved = read_config(self.host_path).disabled_instruments["keys"]
         piano, synth = self.scan()
         self.edit(piano, "renamed", expected=409)
         items = [{"id": piano["id"], "alias": "keys"}, {"id": synth["id"], "alias": "synth"}]
@@ -202,7 +212,7 @@ disabled_instruments:
         self.assertEqual(result["enabled"], ["keys", "synth"])
         self.assertEqual(result["failed"], {})
         self.assertEqual(result["slots_remaining"], 62)
-        config = read_config(self.cfg)
+        config = read_config(self.host_path)
         self.assertEqual(config.instruments["keys"], saved)
         self.assertIn("# host notes", self.cfg.read_text(encoding="utf-8"))
         self.assertEqual(config.disabled_instruments, {})
@@ -256,11 +266,11 @@ disabled_instruments:
             self.edit(old, "old", False)
             self.edit(synth, "synth")
             self.wait_for_progress(1, ["keys"], 2)
-            self.assertEqual(list(read_config(self.cfg).instruments), ["synth"])
+            self.assertEqual(list(read_config(self.host_path).instruments), ["synth"])
         finally:
             finish.set()
         self.wait_for_progress(2, [], 2)
-        saved = read_config(self.cfg)
+        saved = read_config(self.host_path)
         self.assertEqual(list(saved.instruments), ["synth", "keys"])
         self.assertIn("old", saved.disabled_instruments)
         self.assertEqual(self.probe.call_count, 2)
@@ -290,7 +300,7 @@ disabled_instruments:
             self.wait_for_progress(1, ["bass"], 4)
             release["bass"].set()
             self.wait_for_progress(2, ["piano"], 4)
-            with patch("whitelist.available_cores", return_value=4):
+            with patch("daw.config.parallel.available_cores", return_value=4):
                 self.client.post(route, json={"parallel_checks": None})
             self.wait_for_progress(2, ["piano", "synth"], 4)
         finally:
@@ -298,7 +308,7 @@ disabled_instruments:
                 event.set()
         self.wait_for_progress(4, [], 4)
         self.assertEqual(
-            list(read_config(self.cfg).instruments), ["bass", "keys", "piano", "synth"]
+            list(read_config(self.host_path).instruments), ["bass", "keys", "piano", "synth"]
         )
 
     def test_external_change_cancels_pending_approval_without_overwriting_config(self):
@@ -369,7 +379,7 @@ disabled_instruments:
         rows = self.scan()
         items = [{"id": row["id"], "alias": f"p{i:047d}"} for i, row in enumerate(rows[:64])]
         self.assertEqual(self.enable(items)["slots_remaining"], 0)
-        self.assertEqual(len(read_config(self.cfg).instruments), 64)
+        self.assertEqual(len(read_config(self.host_path).instruments), 64)
         free = next(p for p in self.scan() if not p["allowed"])
         self.enable([{"id": free["id"], "alias": "extra"}], 409)
         self.assertEqual(self.probe.call_count, 64)
@@ -400,7 +410,7 @@ disabled_instruments:
         result = self.enable(selections())
         self.assertEqual(result["enabled"], ["synth"])
         self.assertEqual(result["failed"], {"keys": "Cannot load instrument"})
-        config = read_config(self.cfg)
+        config = read_config(self.host_path)
         self.assertEqual(list(config.instruments), ["synth"])
         self.assertEqual(config.disabled_instruments["keys"].expose, [])
 
@@ -512,7 +522,7 @@ disabled_instruments:
         )
         self.probe.assert_not_called()
         self.edit(rows["Keys"], "keys")
-        self.assertEqual(read_config(self.cfg).instruments["keys"].plugin_name, "Keys")
+        self.assertEqual(read_config(self.host_path).instruments["keys"].plugin_name, "Keys")
         self.probe.assert_called_once()
 
     def test_json5_module_info_and_factory_defaults(self):
@@ -574,12 +584,12 @@ disabled_instruments:
         with patch.dict(os.environ, DAW_VST3_DIRS=os.pathsep.join([str(self.folder), "relative"])):
             self.assertIn(self.folder, standard_folders())
             self.assertNotIn(Path("relative"), standard_folders())
-        with patch("whitelist.fixed_drives", return_value=[self.folder]):
+        with patch("daw.plugins.whitelist.fixed_drives", return_value=[self.folder]):
             result = self.client.post("/api/scan", json={"full": True}).json()
             self.assertEqual(result["folders"], [str(self.folder)])
             self.assertEqual(len(result["plugins"]), 1)
             self.roots.assert_not_called()
-        with patch("whitelist.fixed_drives", return_value=[]):
+        with patch("daw.plugins.whitelist.fixed_drives", return_value=[]):
             self.assertEqual(self.client.post("/api/scan", json={"full": True}).status_code, 400)
 
     def test_directory_links_are_skipped(self):
@@ -594,9 +604,9 @@ disabled_instruments:
     def test_yaml_keyword_is_a_valid_alias(self):
         (row,) = self.scan()
         active = self.edit(row, "off")
-        self.assertIn("off", read_config(self.cfg).instruments)
+        self.assertIn("off", read_config(self.host_path).instruments)
         self.edit(active, "off", False)
-        self.assertIn("off", read_config(self.cfg).disabled_instruments)
+        self.assertIn("off", read_config(self.host_path).disabled_instruments)
 
     def test_first_enable_revoke_last_and_restore(self):
         (row,) = self.scan()
@@ -607,7 +617,7 @@ disabled_instruments:
         self.edit(active, "different", False, expected=409)
         inactive = self.edit(active, "keys", False)
         self.assertFalse(inactive["allowed"])
-        saved = read_config(self.cfg)
+        saved = read_config(self.host_path)
         self.assertFalse(saved.instruments)
         self.assertIn("keys", saved.disabled_instruments)
         self.assertEqual(self.module.read_bytes(), b"module")
@@ -616,9 +626,9 @@ disabled_instruments:
         self.assertEqual(self.probe.call_count, 2)
 
     def test_retain_patch_defaults_comments_and_relative_paths(self):
+        self.host_path.write_text("sample_rate: 48000\n")
         self.cfg.write_text(
             """# Keep this note
-sample_rate: 48000
 instruments:
   keys:
     vst3: 'Synth.VST3'
@@ -632,11 +642,11 @@ instruments:
 """,
             encoding="utf-8",
         )
-        before = read_config(self.cfg).model_dump()
+        before = read_config(self.host_path).model_dump()
         keys = next(p for p in self.scan() if p["alias"] == "keys")
         off = self.edit(keys, "keys", False)
         self.edit(off, "keys")
-        self.assertEqual(before, read_config(self.cfg).model_dump())
+        self.assertEqual(before, read_config(self.host_path).model_dump())
         content = self.cfg.read_text(encoding="utf-8")
         self.assertIn("# Keep this note", content)
         self.assertIn("'patches/test.vststate'", content)
@@ -644,14 +654,14 @@ instruments:
         self.assertFalse(gone["present"])
         removed = self.edit(gone, "gone", False)
         self.edit(removed, "gone", expected=409)
-        self.assertNotIn("gone", read_config(self.cfg).instruments)
+        self.assertNotIn("gone", read_config(self.host_path).instruments)
 
     def test_changes_during_scan_or_validation_do_not_overwrite_edits(self):
         (row,) = self.scan()
         self.module.write_bytes(b"new binary")
         self.edit(row, "keys", expected=409)
         (row,) = self.scan()
-        self.cfg.write_bytes(b"instruments: {}\nsample_rate: 48000\n")
+        self.cfg.write_bytes(b"instruments: {}\n# external edit\n")
         self.edit(row, "keys", expected=409)
         self.probe.assert_not_called()
         (row,) = self.scan()
@@ -678,10 +688,11 @@ class NativeAccessTest(unittest.TestCase):
         vst = Path(os.environ["MDA_VST3"]).resolve(strict=True)
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         config = folder / "config.yaml"
-        config.write_bytes(b"instruments: {}\n")
-        library = Whitelist(config)
+        library = Whitelist(folder / "instruments.yaml")
         self.enterContext(patch.object(server.app.state, "library", library, create=True))
-        self.enterContext(patch("whitelist.standard_folders", return_value=[vst.parent]))
+        self.enterContext(
+            patch("daw.plugins.whitelist.standard_folders", return_value=[vst.parent])
+        )
         token = secrets.token_urlsafe(32)
         self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=token))
         self.enterContext(patch.object(server, "CONFIG_FILE", config))
@@ -752,8 +763,9 @@ class LauncherTest(unittest.TestCase):
             "README.md",
         ):
             shutil.copy(root / name, checkout)
-        for source in root.glob("*.py"):
-            shutil.copy(source, checkout)
+        shutil.copytree(
+            root / "daw", checkout / "daw", ignore=shutil.ignore_patterns("__pycache__")
+        )
         shutil.copytree(root / "admin_ui", checkout / "admin_ui")
         (checkout / "Test.vst3").touch()
         env = dict(os.environ, DAW_VST3_DIRS=str(checkout))
@@ -798,6 +810,7 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn("Test", [p["name"] for p in json.load(response)["plugins"]])
                 self.assertFalse((checkout / "config.yaml").exists())
+                self.assertFalse((checkout / "instruments.yaml").exists())
                 headers = {"Authorization": "Bearer " + url.fragment}
                 while time.monotonic() < deadline:
                     client.request("GET", "/api/server", headers=headers)

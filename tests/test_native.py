@@ -22,14 +22,16 @@ from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
-import server
-from host_network import listener_url, private_adapters, private_address, public_url
-from instruments import open_instrument
-from models import Instrument, RenderOptions, Settings
-from render_pool import RenderPool
+from daw.api import server
+from daw.config.models import Settings
+from daw.host.network import listener_url, private_adapters, private_address, public_url
+from daw.host.windows_network import Adapter, active_adapters
+from daw.plugins.instruments import open_instrument
+from daw.plugins.models import Instrument
+from daw.render.pool import RenderPool
+from daw.render.requests import RenderOptions
+from daw.render.worker import RenderWorker, WorkerUnavailable
 from tests.fixtures import ensemble, melody, smf
-from windows_network import Adapter, active_adapters
-from worker import RenderWorker, WorkerUnavailable
 
 
 @unittest.skipUnless(os.environ.get("MDA_VST3"), "Set MDA_VST3 for the native integration test")
@@ -151,7 +153,9 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(
             listener_url("midi-host.internal", 8770, True), "https://midi-host.internal:8770"
         )
-        with patch("host_network.private_address", side_effect=["192.168.2.5", "fd00::5", None]):
+        with patch(
+            "daw.host.network.private_address", side_effect=["192.168.2.5", "fd00::5", None]
+        ):
             self.assertEqual(listener_url("0.0.0.0", 8765, False), "http://192.168.2.5:8765")
             self.assertEqual(listener_url("::", 8765, False), "http://[fd00::5]:8765")
             self.assertEqual(listener_url("0.0.0.0", 8765, False), "")
@@ -162,8 +166,8 @@ class LauncherTest(unittest.TestCase):
     def test_private_address_ignores_non_lan_and_unbound_addresses(self):
         choices = ["127.0.0.1", "0.0.0.0", "203.0.113.1", "169.254.1.2", "10.0.0.3", "192.168.1.8"]
         with (
-            patch("host_network._windows_lan", return_value=[]),
-            patch("host_network._candidates", return_value=choices),
+            patch("daw.host.network._windows_lan", return_value=[]),
+            patch("daw.host.network._candidates", return_value=choices),
             patch("socket.socket") as sock,
         ):
             probe = sock.return_value.__enter__.return_value
@@ -177,9 +181,9 @@ class LauncherTest(unittest.TestCase):
         wifi = Adapter("192.168.1.23", "Wi-Fi", physical=True, lan=True, gateway=True, metric=50)
         wired = Adapter("10.1.0.5", "Ethernet", physical=True, lan=True, gateway=True, metric=25)
         with (
-            patch("host_network._windows_lan", return_value=[vpn, switch, wifi]) as windows,
-            patch("host_network._available", return_value=True) as available,
-            patch("host_network._candidates") as fallback,
+            patch("daw.host.network._windows_lan", return_value=[vpn, switch, wifi]) as windows,
+            patch("daw.host.network._available", return_value=True) as available,
+            patch("daw.host.network._candidates") as fallback,
         ):
             self.assertEqual(private_adapters()[0], wifi)
             windows.return_value.append(wired)
@@ -252,14 +256,15 @@ class LauncherTest(unittest.TestCase):
         for name in (script, ".python-version", "pyproject.toml", "uv.lock", "README.md"):
             shutil.copy(root / name, project)
         shutil.copytree(root / "admin_ui", project / "admin_ui")
-        for source in root.glob("*.py"):
-            shutil.copy(source, project)
+        shutil.copytree(root / "daw", project / "daw", ignore=shutil.ignore_patterns("__pycache__"))
         instruments = {}
         if sample := os.environ.get("MDA_VST3"):
             vst = str(Path(sample).resolve(strict=True))
             instruments["piano"] = {"vst3": vst, "plugin_name": "mda Piano"}
         config = json.dumps({"instruments": instruments})
-        (project / "config.yaml").write_text(config, encoding="utf-8")
+        legacy = configured == ""
+        initial = "config.yaml" if legacy else "instruments.yaml"
+        (project / initial).write_text(config, encoding="utf-8")
 
         # The gateway cases forward to a fixed local port. Test LAN discovery with --port 0.
         port = 0
@@ -404,7 +409,13 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(stdout.count(token.encode()), 0 if configured else 1)
             self.assertEqual(stdout.count(invite.encode()), 1)
             self.assertFalse(session.encode() in stdout)
-            self.assertEqual((project / "config.yaml").read_text(encoding="utf-8"), config)
+            preserved = "config.yaml.bak" if legacy else "instruments.yaml"
+            self.assertEqual((project / preserved).read_text(encoding="utf-8"), config)
+            if legacy:
+                self.assertTrue((project / "instruments.yaml").exists())
+                self.assertNotIn(
+                    "instruments", (project / "config.yaml").read_text(encoding="utf-8")
+                )
         finally:
             if process.poll() is None:
                 if os.name == "nt":

@@ -13,13 +13,16 @@ from pathlib import Path
 
 import click
 import uvicorn
+import yaml
 from uvicorn.supervisors import ChangeReload
 
-from admin import HOST, create_admin
-from ai_session import INVITE_SECONDS
-from host_network import listener_url, private_adapters, public_url
-from host_status import HostStatus
-from whitelist import Whitelist
+from daw.api.admin import HOST, create_admin
+from daw.api.ai_session import INVITE_SECONDS
+from daw.config.files import migrate_config
+from daw.config.store import SettingsStore
+from daw.host.network import listener_url, private_adapters, public_url
+from daw.host.status import HostStatus
+from daw.plugins.whitelist import Whitelist
 
 
 class DashboardServer(uvicorn.Server):
@@ -37,7 +40,7 @@ class RendererServer(uvicorn.Server):
         self.adapter_name = adapter_name
 
     async def serve(self, sockets=None):
-        from server import app
+        from daw.api.server import app
 
         app.state.dashboard = HostStatus()
         app.state.dashboard.adapter = self.adapter_name
@@ -50,8 +53,16 @@ class RendererServer(uvicorn.Server):
                 ) from exc
             port = sock.getsockname()[1]
             token = secrets.token_urlsafe(32)
-            app.state.library = Whitelist()
-            dashboard = create_admin(token, port, app.state.library, app.state)
+            try:
+                if migrate_config():
+                    click.echo(
+                        "Moved the library to instruments.yaml. Original saved in config.yaml.bak."
+                    )
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                raise click.ClickException(f"Check config.yaml before startup. {exc}") from exc
+            settings = SettingsStore()
+            app.state.library = Whitelist(host_settings=settings.read)
+            dashboard = create_admin(token, port, app.state.library, app.state, settings=settings)
             config = uvicorn.Config(
                 dashboard,
                 host=HOST,
@@ -82,7 +93,7 @@ class RendererServer(uvicorn.Server):
 
     async def startup(self, sockets=None):
         await super().startup(sockets)
-        from server import app
+        from daw.api.server import app
 
         base = self.public_url
         if not base and not self.config.uds and self.config.fd is None:
@@ -157,7 +168,7 @@ def main(admin_port, no_browser, public_url, **options):
     options["headers"] = [header.split(":", 1) for header in options["headers"]]
     if options["lifespan"] == "off":
         raise click.UsageError("The renderer requires lifespan startup for authentication.")
-    config = uvicorn.Config("server:launcher_app", factory=True, **options)
+    config = uvicorn.Config("daw.api.server:launcher_app", factory=True, **options)
     # Keep frequent local status polls out of the renderer's access log.
     logging.getLogger("uvicorn.access").addFilter(
         lambda record: (

@@ -17,10 +17,12 @@ import uvicorn
 from fastapi import HTTPException
 from playwright.sync_api import expect, sync_playwright
 
-from admin import HOST, create_admin
-from host_status import HostStatus
+from daw.api.admin import HOST, create_admin
+from daw.config.models import HostSettings
+from daw.config.store import SettingsStore
+from daw.host.status import HostStatus
+from daw.plugins.whitelist import Whitelist
 from tests.fixtures import settings
-from whitelist import Whitelist
 
 
 def catalog(count=12, slots=63):
@@ -63,7 +65,13 @@ class BrowserTest(unittest.TestCase):
         port = sock.getsockname()[1]
         sock.listen()
         cls.url = f"http://{HOST}:{port}/#{token}"
-        app = create_admin(token, port, cls.library, getattr(cls, "host", None))
+        app = create_admin(
+            token,
+            port,
+            cls.library,
+            getattr(cls, "host", None),
+            settings=getattr(cls, "store", None),
+        )
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", proxy_headers=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
@@ -133,7 +141,7 @@ class ServerPageTest(BrowserTest):
             await asyncio.to_thread(release.wait, 10)
             monitor.update("piano", "ready", "")
 
-        with patch("admin.load_instruments", side_effect=load):
+        with patch("daw.api.admin.load_instruments", side_effect=load):
             page.get_by_role("button", name="Load piano", exact=True).click()
             try:
                 self.assertTrue(started.wait(2))
@@ -163,6 +171,88 @@ class ServerPageTest(BrowserTest):
         monitor.begin(settings())
         cls.host = SimpleNamespace(dashboard=monitor, access=Mock(invite=lambda: "/ai#token=test"))
         super().setUpClass()
+
+
+class SettingsPageTest(BrowserTest):
+    @classmethod
+    def make_library(cls):
+        folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        cls.store = SettingsStore(folder / "config.yaml")
+        monitor = HostStatus()
+        monitor.address = "http://192.168.1.23:8765"
+        monitor.begin(settings())
+        cls.host = SimpleNamespace(dashboard=monitor)
+        return Mock(scan=Mock(return_value=catalog()))
+
+    def setUp(self):
+        self.store.path.unlink(missing_ok=True)
+        self.page = self.browser.new_page(viewport={"width": 1280, "height": 850})
+        self.addCleanup(self.page.close)
+        self.page.goto(self.url)
+        self.page.locator("#toSettings").click()
+        expect(self.page.locator("#max_duration_seconds")).to_have_value("180")
+
+    def test_preview_validation_tab_draft_and_save(self):
+        page = self.page
+        duration = page.locator("#max_duration_seconds")
+        save = page.locator("#saveSettings")
+        expect(page.locator("#timelinePreview")).to_contain_text("2 min 59 sec")
+        expect(save).to_be_disabled()
+        for invalid in ["0", "601", ""]:
+            duration.fill(invalid)
+            expect(save).to_be_disabled()
+            expect(duration).to_have_attribute("aria-invalid", "true")
+        duration.fill("360")
+        page.locator("#render_timeout_seconds").fill("500")
+        page.locator("#max_tail_seconds").fill("0")
+        page.locator("#sample_rate").fill("48000")
+        page.locator("#bit_depth").select_option("16")
+        page.locator("#limiter_release_ms").fill("65")
+        page.locator("#max_saved_files").fill("0")
+        expect(page.locator("#spacePreview")).to_contain_text("disabled")
+        page.locator("#toLibrary").click()
+        expect(page.locator("#settingsView")).to_be_hidden()
+        page.locator("#toServer").click()
+        page.locator("#toSettings").click()
+        expect(duration).to_have_value("360")
+        expect(page.locator("#timelinePreview")).to_contain_text("6 min of MIDI")
+        expect(save).to_be_enabled()
+        self.assertFalse(self.store.path.exists())
+        save.click()
+        expect(page.locator("#settingsMessage")).to_contain_text("Settings saved")
+        config = self.store.read()
+        self.assertEqual(config.max_duration_seconds, 360)
+        self.assertEqual(config.render_timeout_seconds, 500)
+        self.assertEqual(config.max_tail_seconds, 0)
+        self.assertEqual(config.sample_rate, 48000)
+        self.assertEqual(config.bit_depth, 16)
+        self.assertEqual(config.master.limiter_release_ms, 65)
+        self.assertEqual(config.max_saved_files, 0)
+        page.reload()
+        page.locator("#toSettings").click()
+        expect(duration).to_have_value("360")
+        page.locator("#resetSettings").click()
+        expect(duration).to_have_value("180")
+        self.assertEqual(self.store.read().max_duration_seconds, 360)
+        page.locator("#reloadSettings").click()
+        expect(duration).to_have_value("360")
+        page.locator("#resetSettings").click()
+        save.click()
+        expect(page.locator("#settingsMessage")).to_contain_text("Settings saved")
+        self.assertEqual(self.store.read(), HostSettings())
+
+    def test_external_edits_and_small_screens(self):
+        page = self.page
+        page.set_viewport_size({"width": 375, "height": 800})
+        page.locator("#max_duration_seconds").fill("280")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.store.path.write_text("max_duration_seconds: 410\n")
+        page.locator("#saveSettings").click()
+        expect(page.locator("#settingsMessage")).to_contain_text("changed elsewhere")
+        expect(page.locator("#max_duration_seconds")).to_have_value("280")
+        self.assertEqual(self.store.read().max_duration_seconds, 410)
+        page.locator("#reloadSettings").click()
+        expect(page.locator("#max_duration_seconds")).to_have_value("410")
 
 
 class SelectionTest(BrowserTest):
@@ -677,9 +767,11 @@ class CheckPanelTest(BrowserTest):
         folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         for name in ["Pianoteq 7", "SWAM Alto Sax 3", "SWAM Violin 3", "Unknown", "Vital"]:
             (folder / (name + ".vst3")).touch()
-        cls.enterClassContext(patch("whitelist.standard_folders", return_value=[folder]))
-        cls.enterClassContext(patch("whitelist.available_cores", return_value=8))
-        return Whitelist(folder / "config.yaml")
+        cls.enterClassContext(
+            patch("daw.plugins.whitelist.standard_folders", return_value=[folder])
+        )
+        cls.enterClassContext(patch("daw.config.parallel.available_cores", return_value=8))
+        return Whitelist(folder / "instruments.yaml")
 
     def test_live_work_while_selecting_other_instruments(self):
         release = threading.Event()
@@ -690,7 +782,7 @@ class CheckPanelTest(BrowserTest):
             elif alias == "swam-alto-sax-3":
                 raise HTTPException(422, "Sample check failed")
 
-        self.enterContext(patch("whitelist.check_instrument", side_effect=check))
+        self.enterContext(patch("daw.plugins.whitelist.check_instrument", side_effect=check))
         self.addCleanup(release.set)
         page = self.browser.new_page(viewport={"width": 1280, "height": 820})
         self.addCleanup(page.close)

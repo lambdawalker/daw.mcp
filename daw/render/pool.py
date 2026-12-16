@@ -6,10 +6,11 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
-from midi import InvalidRender
-from models import RenderOptions, Settings
-from whitelist import check_limits
-from worker import RenderWorker, WorkerUnavailable
+from daw.config.models import Settings
+from daw.config.parallel import check_limits
+from daw.render.midi import InvalidRender
+from daw.render.requests import RenderOptions
+from daw.render.worker import RenderWorker, WorkerUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -21,8 +22,13 @@ class RenderPool:
         self._report = report
         self.alive = True
         self.settings = settings
-        self._entries = {}
-        self.configure(settings)
+        self._entries = self._idle(settings)
+
+    @staticmethod
+    def _idle(settings: Settings) -> dict:
+        return {
+            a: {"status": "idle", "loaded": False, "parameters": {}} for a in settings.instruments
+        }
 
     @property
     def catalog(self):
@@ -49,10 +55,11 @@ class RenderPool:
         """Drop removed or changed slots. Never instantiate a plugin on a config read."""
         with self._lock:
             previous, self.settings = self.settings, settings
-            self._entries = {
-                a: {"status": "idle", "loaded": False, "parameters": {}}
-                for a in settings.instruments
-            }
+            # Limits and mix settings belong to the host. Preserve both warm
+            # workers and failed-load diagnostics when only those changed.
+            if settings.same_instruments_as(previous):
+                return
+            self._entries = self._idle(settings)
             owners = {}
             for worker in set(self._owners.values()):
                 keep = [
@@ -159,8 +166,8 @@ class RenderPool:
             return {alias: self._entries[alias] for alias in aliases}
 
     def render(self, data: bytes, options: RenderOptions):
-        from audio_engine import mix_score, prepare_score
-        from instruments import Parameter, validate_values
+        from daw.plugins.instruments import Parameter, validate_values
+        from daw.render.engine import mix_score, prepare_score
 
         with self._lock:
             deadline = monotonic() + self.settings.render_timeout_seconds

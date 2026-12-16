@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
-from models import Settings
-from vst_inventory import Plugin, discover, inventory, standard_folders
+from daw import ROOT
+from daw.config.models import Settings
+from daw.plugins.inventory import Plugin, discover, inventory, standard_folders
 
 
 @dataclass(frozen=True)
@@ -27,9 +28,7 @@ def _key(name: str) -> str:
 
 @cache
 def _descriptions():
-    data = json.loads(
-        Path(__file__).with_name("admin_ui").joinpath("plugin_catalog.json").read_text("utf-8")
-    )
+    data = json.loads((ROOT / "admin_ui").joinpath("plugin_catalog.json").read_text("utf-8"))
     return {
         _key(name): {
             **product,

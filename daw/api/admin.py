@@ -2,19 +2,24 @@
 
 import asyncio
 import secrets
-from pathlib import Path
 from typing import Annotated
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field, ValidationError
 
-from models import MAX_INSTRUMENTS, Alias, LoadSelection, StrictModel
-from server import load_instruments
-from whitelist import MAX_MANUAL_CHECKS, Whitelist
+from daw import ROOT
+from daw.api.server import load_instruments
+from daw.config.models import HostSettings
+from daw.config.parallel import MAX_MANUAL_CHECKS
+from daw.config.store import SettingsConflict, SettingsStore
+from daw.plugins.whitelist import Whitelist
+from daw.render.requests import LoadSelection
+from daw.schema import MAX_INSTRUMENTS, Alias, StrictModel
 
 HOST = "127.0.0.1"
-UI = Path(__file__).resolve().with_name("admin_ui")
+UI = ROOT / "admin_ui"
 
 
 class Scan(StrictModel):
@@ -48,6 +53,11 @@ class LoadLimit(StrictModel):
     parallel_loads: ParallelChecks | None
 
 
+class SettingsEdit(StrictModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    settings: HostSettings
+
+
 class BulkEnable(StrictModel):
     items: list[Selection] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
     parallel_checks: ParallelChecks | None = None
@@ -65,6 +75,10 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
     try:
         return model.model_validate_json(data)
     except ValidationError as exc:
+        if model is SettingsEdit:
+            error = exc.errors()[0]
+            field = ".".join(map(str, error["loc"])) or "Settings"
+            raise HTTPException(422, f"{field} — {error['msg']}") from None
         if any(
             error["loc"] in (("parallel_checks",), ("parallel_loads",)) for error in exc.errors()
         ):
@@ -74,7 +88,10 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
         raise HTTPException(422, "Invalid scan, selection or instrument alias.") from None
 
 
-def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastAPI:
+def create_admin(
+    token: str, port: int, library: Whitelist, state=None, *, settings: SettingsStore | None = None
+) -> FastAPI:
+    settings = settings or SettingsStore()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     authority = f"{HOST}:{port}"
     auth = f"Bearer {token}".encode()
@@ -114,7 +131,28 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
         try:
             return await asyncio.to_thread(operation, *args)
         except OSError:
-            raise HTTPException(500, "Cannot access config.yaml. Check host permissions.") from None
+            raise HTTPException(500, "Cannot access local files. Check host permissions.") from None
+
+    async def host_settings(operation, *args):
+        try:
+            return await run(operation, *args)
+        except SettingsConflict:
+            raise HTTPException(
+                409, "Settings changed elsewhere. Reload and review your changes."
+            ) from None
+        except (ValueError, yaml.YAMLError):
+            raise HTTPException(
+                409, "Check config.yaml. Cannot safely read or update settings."
+            ) from None
+
+    @app.get("/api/settings")
+    async def read_settings():
+        return await host_settings(settings.snapshot)
+
+    @app.post("/api/settings")
+    async def save_settings(request: Request):
+        edit = await payload(request, SettingsEdit)
+        return await host_settings(settings.update, edit.settings, edit.revision)
 
     @app.get("/api/server")
     async def status():
@@ -133,7 +171,9 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
     @app.post("/api/server/parallel")
     async def load_limit(request: Request):
         limit = await payload(request, LoadLimit)
-        return await run(library.set_parallel_loads, limit.parallel_loads)
+        return await host_settings(
+            settings.update, HostSettings(parallel_loads=limit.parallel_loads)
+        )
 
     @app.post("/api/server/load")
     async def load(request: Request):
@@ -188,6 +228,10 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
     @app.get("/server.js")
     def server_script():
         return FileResponse(UI / "server.js", media_type="text/javascript")
+
+    @app.get("/settings.js")
+    def settings_script():
+        return FileResponse(UI / "settings.js", media_type="text/javascript")
 
     @app.get("/plugin_filters.js")
     def filters():

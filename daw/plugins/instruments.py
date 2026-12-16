@@ -9,8 +9,9 @@ from pathlib import Path
 
 from pedalboard import VST3Plugin
 
-from midi import InvalidRender
-from models import Instrument, Parameters, Value
+from daw.plugins.models import Instrument
+from daw.render.midi import InvalidRender
+from daw.schema import Parameters, Value
 
 log = logging.getLogger(__name__)
 

@@ -7,7 +7,9 @@ from dataclasses import dataclass
 
 import mido
 
-from models import MAX_TRACKS, Part, RenderOptions, Settings
+from daw.config.models import Settings
+from daw.render.requests import Part, RenderOptions
+from daw.schema import MAX_TRACKS
 
 Event = tuple[bytes, float]
 
@@ -103,7 +105,7 @@ def parse_midi(data: bytes, options: RenderOptions, settings: Settings) -> Score
         raise InvalidRender("Invalid MIDI size")
     tail = options.tail_seconds
     if tail is None:
-        tail = min(1.0, settings.max_tail_seconds)
+        tail = settings.default_tail_seconds
     if tail > settings.max_tail_seconds:
         raise InvalidRender("Tail limit exceeded")
     routes = options.parts()

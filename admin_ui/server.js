@@ -9,15 +9,17 @@
   let noticeTimer, lastRows, lastActivity;
   const elapsed = n => n >= 60 ? Math.floor(n / 60) + "m " + Math.floor(n % 60) + "s" : n.toFixed(1) + "s";
 
-  function show(server) {
-    $("#serverView").hidden = !server;
-    $("#libraryView").hidden = server;
-    $("#toServer").setAttribute("aria-pressed", server);
-    $("#toLibrary").setAttribute("aria-pressed", !server);
-    document.title = (server ? "Render server" : "Plugin library") + " · daw.mcp";
+  function show(id) {
+    for (const tab of document.querySelectorAll(".host-tabs button")) {
+      const active = tab.id === id;
+      $("#" + tab.getAttribute("aria-controls")).hidden = !active;
+      tab.setAttribute("aria-pressed", active);
+    }
+    document.title = { toServer: "Render server", toLibrary: "Plugin library", toSettings: "Render settings" }[id] + " · daw.mcp";
+    if (id === "toSettings") renderSettings.open();
   }
-  $("#toServer").onclick = () => show(true);
-  $("#toLibrary").onclick = $("#choosePlugins").onclick = () => show(false);
+  for (const tab of document.querySelectorAll(".host-tabs button")) tab.onclick = () => show(tab.id);
+  $("#choosePlugins").onclick = () => show("toLibrary");
 
   function notice(text, error = false) {
     clearTimeout(noticeTimer);
@@ -122,7 +124,7 @@
     const { phase, limits, address } = data;
     if (!initialized) {
       $(".host-tabs").hidden = false;
-      show(true);
+      show("toServer");
       loads.add(new Option("Auto (" + limits.auto + ")", "auto"));
       for (let i = 1; i <= limits.max_manual; ++i) loads.add(new Option(String(i), String(i)));
       loads.value = String(data.parallel_loads ?? "auto");
@@ -138,6 +140,7 @@
     }
     if (view?.phase === "offline") loads.disabled = false;
     view = data;
+    if (data.sample_rate) $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
     $("#serverPhase").textContent = labels[phase];
     $("#serverPhase").dataset.phase = $("#hostLight").dataset.phase = phase;
     $("#serverAddress").textContent = address || data.invite_error || "Waiting for the render API…";
@@ -174,7 +177,7 @@
     loads.disabled = true;
     try {
       const limit = loads.value === "auto" ? null : Number(loads.value);
-      applyView(await request("server/parallel", { parallel_loads: limit }));
+      await request("server/parallel", { parallel_loads: limit });
       notice("Saved. The new limit applies to the next load.");
     } catch (e) {
       loads.value = String(view.parallel_loads ?? "auto");

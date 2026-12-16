@@ -14,16 +14,17 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-import server
-from models import read_config
+from daw.api import server
+from daw.config.files import read_config
+from daw.plugins.whitelist import Whitelist
 from tests.fixtures import melody, smf
-from whitelist import Whitelist
 
 
 class RecommendationTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.config = self.folder / "config.yaml"
+        self.host_path = self.folder / "config.yaml"
+        self.config = self.folder / "instruments.yaml"
         self.config.write_text(
             "instruments: {keys: {vst3: Pianoteq 8.vst3}}\n"
             "disabled_instruments:\n"
@@ -34,14 +35,18 @@ class RecommendationTests(unittest.TestCase):
             (self.folder / f"{name}.vst3").touch()
         self.library = Whitelist(self.config)
         self.enterContext(patch.object(server.app.state, "library", self.library, create=True))
-        self.enterContext(patch("whitelist.standard_folders", return_value=[self.folder]))
-        self.discovery = self.enterContext(
-            patch("plugin_catalog.standard_folders", return_value=[self.folder])
+        self.enterContext(
+            patch("daw.plugins.whitelist.standard_folders", return_value=[self.folder])
         )
-        self.enterContext(patch.object(server, "CONFIG_FILE", self.config))
-        self.enterContext(patch.object(server, "read_config", lambda: read_config(self.config)))
-        self.loader = self.enterContext(patch("render_pool.RenderWorker"))
-        self.check = self.enterContext(patch("whitelist.check_instrument", return_value={}))
+        self.discovery = self.enterContext(
+            patch("daw.plugins.catalog.standard_folders", return_value=[self.folder])
+        )
+        self.enterContext(patch.object(server, "CONFIG_FILE", self.host_path))
+        self.enterContext(patch.object(server, "read_config", lambda: read_config(self.host_path)))
+        self.loader = self.enterContext(patch("daw.render.pool.RenderWorker"))
+        self.check = self.enterContext(
+            patch("daw.plugins.whitelist.check_instrument", return_value={})
+        )
         owner = secrets.token_urlsafe(32)
         self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=owner))
         self.client = self.enterContext(TestClient(server.app))
@@ -129,7 +134,7 @@ class RecommendationTests(unittest.TestCase):
             "Sub Categories": ["Fx|Filter|Stereo"],
         }
         (bundle / "moduleinfo.json").write_text(json.dumps({"Classes": [cls]}))
-        with patch("whitelist.fixed_drives", return_value=[self.folder]):
+        with patch("daw.plugins.whitelist.fixed_drives", return_value=[self.folder]):
             self.library.scan(True)
         pages = self.page(kind="effect", q="violin")
         self.assertEqual(pages["scope"], "all_drives")
