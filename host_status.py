@@ -136,6 +136,7 @@ class ActivityLog:
         if scope["type"] != "http" or scope["path"] not in {
             "/session",
             "/health",
+            "/catalog",
             "/instruments",
             "/instruments/load",
             "/render",

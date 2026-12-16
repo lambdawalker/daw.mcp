@@ -50,7 +50,8 @@ class RendererServer(uvicorn.Server):
                 ) from exc
             port = sock.getsockname()[1]
             token = secrets.token_urlsafe(32)
-            dashboard = create_admin(token, port, Whitelist(), app.state)
+            app.state.library = Whitelist()
+            dashboard = create_admin(token, port, app.state.library, app.state)
             config = uvicorn.Config(
                 dashboard,
                 host=HOST,
@@ -76,6 +77,7 @@ class RendererServer(uvicorn.Server):
             finally:
                 ui.should_exit = True
                 await task
+                del app.state.library
                 del app.state.dashboard
 
     async def startup(self, sockets=None):
@@ -101,6 +103,7 @@ class RendererServer(uvicorn.Server):
         print(
             "To start a render session, send only the full URL below to a trusted AI\n"
             f"with HTTP access to this host. Use it once within {INVITE_SECONDS // 60} minutes.\n"
+            "The AI can browse scanned plugins and render enabled instruments.\n"
             "Keep DAW_API_TOKEN private.\n"
             f"{base}{app.state.access.invite()}",
             flush=True,

@@ -64,6 +64,9 @@ class ApiTest(unittest.TestCase):
                 "Authorization: Bearer",
                 "GET /health",
                 "GET /instruments",
+                "GET /catalog?status=disabled&kind=instrument",
+                "Plugin library",
+                "Never enable plugins",
                 "POST /render",
                 "midi_base64",
                 "access_token",
@@ -84,7 +87,7 @@ class ApiTest(unittest.TestCase):
 
     def test_invite_exchanges_once_for_a_render_session(self):
         invite = self.invite()
-        for path in ("/health", "/instruments"):
+        for path in ("/health", "/instruments", "/catalog"):
             self.assertEqual(self.client.get(path, headers=invite).status_code, 401)
         self.assertEqual(self.client.post("/render", headers=invite).status_code, 401)
         self.assertEqual(self.client.post("/session").status_code, 401)
@@ -142,7 +145,7 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(self.client.get("/health").status_code, 200)
 
     def test_authentication_and_catalog(self):
-        for path in ("/health", "/instruments", "/render"):
+        for path in ("/health", "/instruments", "/catalog", "/render"):
             response = self.client.request(
                 "POST" if path == "/render" else "GET",
                 path,

@@ -1,19 +1,5 @@
 "use strict";
 
-// Normalize catalog terms to familiar VST group names. Retain every specific
-// subcategory supplied by a plugin, even when it belongs to several groups.
-const catalogGroups = new Map([
-  ["Equalizer", "EQ"], ["Synthesizer", "Synth"], ["Modular synth", "Synth"],
-  ["Drums", "Drum"], ["Electric piano", "Piano"], ["Spatial audio", "Spatial"],
-  ["Compressor", "Dynamics"], ["Limiter", "Dynamics"], ["De-esser", "Dynamics"],
-  ["Transients", "Dynamics"], ["Metering", "Analyzer"], ["Stereo imaging", "Stereo"],
-  ["Flanger", "Modulation"], ["Rotary speaker", "Modulation"], ["Gain", "Tools"],
-  ["MIDI capture", "MIDI"], ["Audio repair", "Restoration"], ["Vocal repair", "Restoration"],
-  ["Noise reduction", "Restoration"], ["Pitch editing", "Pitch Correction"],
-  ["Vocal effects", "Vocals"], ["Vocal processing", "Vocals"],
-  ["Plugin shell", "Tools"], ["Plugin host", "Tools"], ["Audio transfer", "Tools"],
-]);
-
 function setPluginDetails(p, native) {
   const vendor = p.vendor || native?.vendor;
   p.developer = vendor || p.info?.developer || "";
@@ -26,7 +12,7 @@ function setPluginDetails(p, native) {
   }
   p.categorySource = tags.size ? "VST3" : p.info ? "Catalog" : "";
   p.groups = [...tags.values()];
-  if (!p.groups.length && p.info) p.groups.push(catalogGroups.get(p.info.category) ?? p.info.category);
+  if (!p.groups.length && p.info) p.groups.push(pluginInfo.group(p.info.category));
   p.facets = {
     categories: p.groups.length ? p.groups : ["Uncategorized"],
     developers: [p.developer || "Unknown developer"],
