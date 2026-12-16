@@ -21,13 +21,15 @@ from python_multipart.multipart import parse_options_header
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-import ai_session
-from host_status import ActivityLog, HostStatus
-from midi import InvalidRender
-from models import CONFIG_FILE, LoadSelection, RenderOptions, Settings, config_stamp, read_config
-from plugin_catalog import LibrarySnapshot, PluginCatalog
-from render_pool import RenderPool
-from worker import WorkerUnavailable
+from daw.api import ai_session
+from daw.config.files import CONFIG_FILE, config_stamp, read_config
+from daw.config.models import Settings
+from daw.host.status import ActivityLog, HostStatus
+from daw.plugins.catalog import LibrarySnapshot, PluginCatalog
+from daw.render.midi import InvalidRender
+from daw.render.pool import RenderPool
+from daw.render.requests import LoadSelection, RenderOptions
+from daw.render.worker import WorkerUnavailable
 
 AIRLOCK = Path(r"C:\MIDIAirlock\renders")
 MAX_CONFIG = 64 * 1024
@@ -57,7 +59,9 @@ async def lifespan(app: FastAPI):
         state.invalid = not isinstance(exc, FileNotFoundError)
     state.monitor.begin(state.settings)
     state.worker = RenderPool(state.settings, state.monitor.update)
-    state.monitor.finish("Fix config.yaml to enable rendering." if state.invalid else "")
+    state.monitor.finish(
+        "Check config.yaml and instruments.yaml to enable rendering." if state.invalid else ""
+    )
     watcher = asyncio.create_task(watch_config(state)) if hasattr(state, "dashboard") else None
     try:
         yield
@@ -70,30 +74,27 @@ async def lifespan(app: FastAPI):
 
 
 async def refresh(state):
-    """Share the live whitelist between the dashboard and every authenticated request."""
+    """Publish both files as one runtime snapshot between render operations."""
     try:
         if not state.watch:
             return
-        try:
-            stamp = config_stamp(CONFIG_FILE.stat())
-        except FileNotFoundError:
-            if state.settings._source_stamp is None and not state.invalid:
-                return
-            raise
+        stamp = config_stamp(CONFIG_FILE)
         if stamp == state.settings._source_stamp and not state.invalid:
             return
         if state.lock.locked():
             raise HTTPException(429, "Configuration change pending", headers={"Retry-After": "1"})
         async with state.lock:
-            settings = read_config()
-            state.monitor.begin(settings)
+            settings = await asyncio.to_thread(read_config)
+            state.monitor.begin(
+                settings, keep_instruments=settings.same_instruments_as(state.settings)
+            )
             await asyncio.to_thread(state.worker.configure, settings)
             state.settings = settings
             state.invalid = False
             state.monitor.finish()
     except (ValueError, OSError, EOFError, yaml.YAMLError, WorkerUnavailable):
         state.invalid = True
-        state.monitor.finish("Cannot read config.yaml. Fix the configuration to resume rendering.")
+        state.monitor.finish("Check config.yaml and instruments.yaml to resume rendering.")
         raise HTTPException(503, "Host configuration unavailable") from None
 
 
@@ -159,6 +160,27 @@ async def health(request: Request):
         "loaded_instruments": loaded,
         "available_instruments": available,
     }
+
+
+@render_api.get("/limits")
+async def limits(request: Request):
+    """Only expose values needed to prepare render requests."""
+    settings = request.app.state.settings
+    return JSONResponse(
+        {
+            "max_duration_seconds": settings.max_duration_seconds,
+            "max_tail_seconds": settings.max_tail_seconds,
+            "default_tail_seconds": settings.default_tail_seconds,
+            "render_timeout_seconds": settings.render_timeout_seconds,
+            "max_midi_bytes": settings.max_midi_bytes,
+            "max_events": settings.max_events,
+            "max_parts": settings.max_parts,
+            "sample_rate": settings.sample_rate,
+            "bit_depth": settings.bit_depth,
+            "json_saves_enabled": bool(settings.max_saved_files and settings.max_saved_bytes),
+        },
+        headers=ai_session.PRIVATE,
+    )
 
 
 @render_api.get("/catalog")

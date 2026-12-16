@@ -15,10 +15,10 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-import server
-from audio_engine import AudioEngine
+from daw.api import server
+from daw.render.engine import AudioEngine
+from daw.render.worker import WorkerUnavailable
 from tests.fixtures import Synth, ensemble, settings
-from worker import WorkerUnavailable
 
 
 class ApiTest(unittest.TestCase):
@@ -28,7 +28,7 @@ class ApiTest(unittest.TestCase):
         self.airlock = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "renders"
         self.enterContext(patch.object(server, "AIRLOCK", self.airlock))
         self.settings = settings(max_midi_bytes=512, bit_depth=16, max_saved_files=1)
-        with patch("audio_engine.open_instrument", side_effect=[Synth(), Synth()]):
+        with patch("daw.render.engine.open_instrument", side_effect=[Synth(), Synth()]):
             engine = AudioEngine(self.settings)
         self.worker = Mock(
             alive=True, catalog=engine.catalog(), render=Mock(side_effect=engine.render)
@@ -130,7 +130,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(sorted(r.status_code for r in attempts), [201, 401])
 
     def test_invite_rotation_and_expiration(self):
-        with patch("ai_session.monotonic", return_value=0) as clock:
+        with patch("daw.api.ai_session.monotonic", return_value=0) as clock:
             first = self.invite()
             second = self.invite()
             self.assertEqual(self.client.post("/session", headers=first).status_code, 401)

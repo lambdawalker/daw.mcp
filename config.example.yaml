@@ -1,4 +1,4 @@
-# Copy to config.yaml. Remove unused aliases and point the rest at trusted local files.
+# Optional host settings. Copy to config.yaml or use Settings in the dashboard.
 sample_rate: 44100
 bit_depth: 24
 max_midi_bytes: 1048576
@@ -13,27 +13,3 @@ max_saved_files: 256
 master:
   ceiling_db: -1.0
   limiter_release_ms: 100.0    # null for peak protection only
-
-instruments:
-  piano:
-    vst3: 'C:\Program Files\Common Files\VST3\Addictive Keys.vst3'
-    state: 'patches\piano.vststate'  # Capture with uv run --locked --no-dev save_patch.py piano
-    fx:
-      - {type: reverb, room_size: 0.38, damping: 0.5, wet_level: 0.08, dry_level: 0.9}
-      - {type: gain, gain_db: -3.0}
-  strings:
-    vst3: 'C:\Program Files\Common Files\VST3\Kontakt 8.vst3'
-    state: 'patches\strings.vststate'
-    # After inspecting /instruments, restrict overrides to verified controls, e.g.
-    # expose: [dynamics]
-    # defaults: {dynamics: 0.6}
-    fx:
-      - {type: reverb, room_size: 0.6, wet_level: 0.12}
-  bass:
-    vst3: 'C:\Program Files\Common Files\VST3\Steinberg\HALion Sonic.vst3'
-    preset: 'C:\MIDIAirlock\patches\bass.vstpreset'
-    fx:
-      - {type: compressor, threshold_db: -18.0, ratio: 3.0, attack_ms: 15.0, release_ms: 120.0}
-  drums:
-    vst3: 'C:\Program Files\Common Files\VST3\EZdrummer 3.vst3'
-    expose: []  # Disable all per-request tweaks for this instrument

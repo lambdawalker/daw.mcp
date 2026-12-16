@@ -4,12 +4,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from audio_engine import AudioEngine
-from midi import InvalidRender
-from models import Instrument, RenderOptions
-from render_pool import RenderPool
+from daw.plugins.models import Instrument
+from daw.render.engine import AudioEngine
+from daw.render.midi import InvalidRender
+from daw.render.pool import RenderPool
+from daw.render.requests import RenderOptions
+from daw.render.worker import WorkerUnavailable
 from tests.fixtures import Synth, ensemble, melody, settings, smf
-from worker import WorkerUnavailable
 
 
 class TestWorker:
@@ -36,7 +37,7 @@ class TestWorker:
 
 class PoolTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("render_pool.RenderWorker", TestWorker))
+        self.enterContext(patch("daw.render.pool.RenderWorker", TestWorker))
         self.config = settings(parallel_loads=2)
         self.events = []
         self.options = RenderOptions(channels={"0": "piano", "1": "bass"})
@@ -53,7 +54,7 @@ class PoolTests(unittest.TestCase):
             barrier.wait()
             return Synth()
 
-        with patch("audio_engine.open_instrument", side_effect=concurrent) as loader:
+        with patch("daw.render.engine.open_instrument", side_effect=concurrent) as loader:
             pool = self.pool()
             loader.assert_not_called()
             self.assertEqual(list(pool.catalog), ["piano", "bass"])
@@ -73,7 +74,7 @@ class PoolTests(unittest.TestCase):
             self.assertEqual(loader.call_count, 2)
             with self.assertRaises(InvalidRender):
                 pool.render(ensemble(), self.options)
-        with patch("audio_engine.open_instrument", side_effect=lambda _: Synth()):
+        with patch("daw.render.engine.open_instrument", side_effect=lambda _: Synth()):
             expected = AudioEngine(self.config).render(ensemble(), self.options)
         self.assertEqual(rendered, expected)
 
@@ -82,9 +83,9 @@ class PoolTests(unittest.TestCase):
         self.config.instruments["keys"] = Instrument(vst3="keys.vst3")
         with (
             patch(
-                "audio_engine.open_instrument", side_effect=[Synth(), ImportError(), Synth()]
+                "daw.render.engine.open_instrument", side_effect=[Synth(), ImportError(), Synth()]
             ) as loader,
-            self.assertLogs("audio_engine", level="ERROR"),
+            self.assertLogs("daw.render.engine", level="ERROR"),
         ):
             pool = self.pool()
             with self.assertRaises(WorkerUnavailable):
@@ -97,12 +98,16 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(pool.catalog["piano"]["loaded"])
         self.assertFalse(pool.catalog["bass"]["loaded"])
         self.assertTrue(pool.catalog["keys"]["loaded"])
-        with patch("audio_engine.open_instrument", return_value=Synth()):
+        before = pool.catalog
+        pool.configure(self.config.model_copy(update={"max_duration_seconds": 450}))
+        self.assertEqual(pool.catalog, before)
+        self.assertEqual(pool.settings.max_duration_seconds, 450)
+        with patch("daw.render.engine.open_instrument", return_value=Synth()):
             pool.render(ensemble(), self.options)
         self.assertTrue(pool.catalog["bass"]["loaded"])
 
     def test_no_load_for_catalog_bad_input_or_empty_route(self):
-        with patch("audio_engine.open_instrument", return_value=Synth()) as loader:
+        with patch("daw.render.engine.open_instrument", return_value=Synth()) as loader:
             pool = self.pool()
             self.assertTrue(all(row["status"] == "idle" for row in pool.catalog.values()))
             with self.assertRaises(InvalidRender):
@@ -127,7 +132,7 @@ class PoolTests(unittest.TestCase):
     def test_change_drops_only_affected_warm_slots(self):
         self.config.parallel_loads = 1
         pool = self.pool()
-        with patch("audio_engine.open_instrument", side_effect=lambda _: Synth()) as loader:
+        with patch("daw.render.engine.open_instrument", side_effect=lambda _: Synth()) as loader:
             pool.load(["bass", "piano"])
             update = self.config.model_copy(deep=True)
             update.instruments["bass"].vst3 = "other.vst3"
@@ -150,16 +155,16 @@ class OnDemandApiTests(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        import server
+        from daw.api import server
 
         token = secrets.token_urlsafe(32)
         self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=token))
         self.enterContext(
             patch.object(server, "read_config", return_value=settings(parallel_loads=2))
         )
-        self.enterContext(patch("render_pool.RenderWorker", TestWorker))
+        self.enterContext(patch("daw.render.pool.RenderWorker", TestWorker))
         self.open = self.enterContext(
-            patch("audio_engine.open_instrument", side_effect=lambda _: Synth())
+            patch("daw.render.engine.open_instrument", side_effect=lambda _: Synth())
         )
         self.client = self.enterContext(
             TestClient(server.app, headers={"Authorization": f"Bearer {token}"})

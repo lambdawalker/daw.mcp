@@ -8,8 +8,9 @@ from multiprocessing.connection import Connection
 from threading import Lock
 from time import monotonic
 
-from midi import InvalidRender
-from models import RenderOptions, Settings
+from daw.config.models import Settings
+from daw.render.midi import InvalidRender
+from daw.render.requests import RenderOptions
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ class WorkerUnavailable(Exception):
 
 def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> None:
     os.environ.pop("DAW_API_TOKEN", None)
-    from audio_engine import AudioEngine, InstrumentUnavailable
+    from daw.render.engine import AudioEngine, InstrumentUnavailable
 
     def reply(status: int, data: object) -> None:
         pipe.send_bytes(json.dumps([status, data], allow_nan=False).encode())
@@ -28,7 +29,7 @@ def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> N
     engine = AudioEngine(settings)
     catalog = engine.catalog()
     if inspect_alias and inspect_alias in engine.slots:
-        from vst_inventory import native_metadata
+        from daw.plugins.inventory import native_metadata
 
         catalog[inspect_alias]["metadata"] = native_metadata(engine.slots[inspect_alias].plugin)
     reply(200, catalog)

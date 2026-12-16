@@ -771,7 +771,6 @@ function loadCatalog(data, reset) {
   }).sort((a, b) => rank(a) - rank(b));
   configureChecks(data.check_limits);
   $("#export").disabled = !plugins.length;
-  $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
   $("#roots").replaceChildren(...data.folders.map(folder => {
     const li = node("li");
     li.append(node("code", folder));

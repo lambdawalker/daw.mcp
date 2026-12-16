@@ -7,7 +7,7 @@ import os
 import threading
 from multiprocessing.connection import Connection
 
-from vst_inventory import Plugin, clean_metadata, native_metadata
+from daw.plugins.inventory import Plugin, clean_metadata, native_metadata
 
 
 def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> None:
@@ -15,7 +15,7 @@ def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> N
     os.environ.pop("DAW_API_TOKEN", None)
     from pedalboard import VST3Plugin
 
-    from instruments import inspect_parameters, module_path
+    from daw.plugins.instruments import inspect_parameters, module_path
 
     with pipe:
         if not stamp or plugin.fingerprint() != stamp:

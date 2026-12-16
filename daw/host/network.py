@@ -8,7 +8,7 @@ from ipaddress import IPv6Address, ip_address, ip_network
 import click
 from pydantic import HttpUrl
 
-from windows_network import Adapter, active_adapters
+from daw.host.windows_network import Adapter, active_adapters
 
 _PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 

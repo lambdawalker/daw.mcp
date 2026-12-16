@@ -7,7 +7,7 @@ if errorlevel 1 (
     echo Install uv and add it to PATH before starting the server. 1>&2
     goto :failed
 )
-uv run --locked --no-dev python run_server.py --port 8765 %* --workers 1 --no-proxy-headers --limit-concurrency 16
+uv run --locked --no-dev python -m daw.host.launcher --port 8765 %* --workers 1 --no-proxy-headers --limit-concurrency 16
 set "status=%errorlevel%"
 popd
 exit /b %status%

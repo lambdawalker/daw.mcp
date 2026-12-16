@@ -3,8 +3,8 @@ import unittest
 from mido import Message, MetaMessage
 from pydantic import ValidationError
 
-from midi import InvalidRender, parse_midi
-from models import RenderOptions
+from daw.render.midi import InvalidRender, parse_midi
+from daw.render.requests import RenderOptions
 from tests.fixtures import ensemble, melody, settings, smf
 
 

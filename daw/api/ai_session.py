@@ -48,6 +48,12 @@ Use an HTTP client that can reach the renderer and set request headers.
 5. Never preload the catalog. If you need parameter ranges before rendering,
    POST /instruments/load with JSON {"aliases":["<alias>"]} for those enabled
    instruments only. If a load fails, check its status and tell the user.
+   Before rendering, GET /limits. Check max_duration_seconds against the full
+   MIDI timeline across all tracks, including trailing rests and tail_seconds
+   (default_tail_seconds if omitted). If the song is too long, tell the user
+   how many seconds it needs. For totals up to 600 seconds, suggest raising
+   Maximum duration in Settings. For longer pieces, plan shorter sections.
+   Allow render_timeout_seconds plus transfer time for the HTTP request.
    When the user asks for audio, POST /render with Content-Type: application/json.
    Replace both placeholders in the following JSON object.
    {"midi_base64":"<standard base64 of the MIDI file>","instrument_id":"<available alias>"}

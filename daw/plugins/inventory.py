@@ -11,7 +11,7 @@ from pathlib import Path
 
 import json5
 
-from models import Settings
+from daw.plugins.models import InstrumentLibrary
 
 
 def standard_folders() -> list[Path]:
@@ -232,7 +232,7 @@ class Plugin:
 
     def fingerprint(self) -> str:
         # Bind an action to a server-discovered file and class, never a submitted path.
-        from instruments import module_path
+        from daw.plugins.instruments import module_path
 
         identity = (str(self.path), self.plugin_name, self.alias, self.allowed)
         try:
@@ -247,7 +247,7 @@ class Plugin:
             return ""
 
 
-def inventory(paths: set[Path], settings: Settings) -> list[Plugin]:
+def inventory(paths: set[Path], settings: InstrumentLibrary) -> list[Plugin]:
     configured = {}
     for enabled, aliases in ((True, settings.instruments), (False, settings.disabled_instruments)):
         for alias, spec in aliases.items():
