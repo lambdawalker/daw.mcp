@@ -12,7 +12,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
-from models import CONFIG_FILE, Instrument, Settings, parse_config
+from models import CONFIG_FILE, MAX_INSTRUMENTS, Instrument, Settings, parse_config
 from vst_inventory import Plugin, discover, fixed_drives, inventory, standard_folders
 from worker import RenderWorker
 
@@ -33,10 +33,12 @@ def check_instrument(settings: Settings, alias: str) -> None:
         finally:
             worker.close()
     except (OSError, EOFError, ValueError, RuntimeError) as exc:
-        raise HTTPException(422, "Instrument check failed or timed out. No changes saved.") from exc
+        raise HTTPException(422, "Instrument check failed or timed out.") from exc
 
 
-def _update_yaml(raw: bytes, alias: str, allow: bool, expected: Settings, path: Path) -> bytes:
+def _update_yaml(
+    raw: bytes, aliases: list[str], allow: bool, expected: Settings, path: Path
+) -> bytes:
     # Round-trip local comments, relative paths, FX and patch settings. The renderer's
     # strict loader is authoritative both before and after the edit.
     codec = YAML(typ="rt")
@@ -47,19 +49,20 @@ def _update_yaml(raw: bytes, alias: str, allow: bool, expected: Settings, path: 
         document = codec.load(raw.decode("utf-8"))
         active = document["instruments"]
         inactive = document.setdefault("disabled_instruments", {})
-        # Preserve aliases such as "on" and "off" across YAML 1.1 and 1.2.
-        key = (
-            SingleQuotedScalarString(alias)
-            if alias in {"yes", "no", "on", "off", "true", "false", "null"}
-            else alias
-        )
-        if allow:
-            if alias in inactive:
-                active[key] = inactive.pop(alias)
+        for alias in aliases:
+            # Preserve aliases such as "on" and "off" across YAML 1.1 and 1.2.
+            key = (
+                SingleQuotedScalarString(alias)
+                if alias in {"yes", "no", "on", "off", "true", "false", "null"}
+                else alias
+            )
+            if allow:
+                if alias in inactive:
+                    active[key] = inactive.pop(alias)
+                else:
+                    active[key] = expected.instruments[alias].model_dump(exclude_defaults=True)
             else:
-                active[key] = expected.instruments[alias].model_dump(exclude_defaults=True)
-        else:
-            inactive[key] = active.pop(alias)
+                inactive[key] = active.pop(alias)
         if not inactive:
             del document["disabled_instruments"]
         output = io.StringIO()
@@ -80,6 +83,7 @@ class Whitelist:
         self.roots: list[Path] = []
         self.skipped = 0
         self.raw = b""
+        self.checking: dict | None = None
 
     def _read(self) -> bytes:
         if self.path.is_symlink():
@@ -127,6 +131,7 @@ class Whitelist:
         self.entries = entries
         return {
             "plugins": rows,
+            "slots_remaining": MAX_INSTRUMENTS - len(settings.instruments),
             "folders": [str(root) for root in self.roots],
             "skipped": self.skipped,
             "can_scan_drives": os.name == "nt",
@@ -134,44 +139,79 @@ class Whitelist:
             "bit_depth": settings.bit_depth,
         }
 
-    def change(self, key: str, allow: bool, alias: str | None) -> dict:
-        if key not in self.entries or self.raw != self._read():
+    def change(self, key: str, allow: bool, alias: str) -> dict:
+        return self._apply([(key, alias)], allow, bulk=False)
+
+    def enable_many(self, items: list[tuple[str, str]]) -> dict:
+        try:
+            return self._apply(items, True, bulk=True)
+        finally:
+            self.checking = None
+
+    def _apply(self, items: list[tuple[str, str]], allow: bool, *, bulk: bool) -> dict:
+        if not items or len({key for key, _ in items}) != len(items):
+            raise HTTPException(422, "Select each plugin only once.")
+        if self.raw != self._read() or any(key not in self.entries for key, _ in items):
             raise HTTPException(409, "The library changed. Rescan before editing.")
-        plugin, stamp = self.entries[key]
-        if plugin.allowed == allow or (plugin.alias and alias != plugin.alias):
-            raise HTTPException(409, "The selected alias or its access has changed. Rescan first.")
-        if not alias:
-            raise HTTPException(422, "Choose an alias.")
         settings = parse_config(self.raw, self.path)
         active, inactive = settings.instruments, settings.disabled_instruments
-        if allow:
+        if allow and len(active) + len(items) > MAX_INSTRUMENTS:
+            raise HTTPException(
+                409, f"Only {MAX_INSTRUMENTS - len(active)} whitelist slots remain."
+            )
+
+        # Validate the entire selection before executing any native code.
+        for key, alias in items:
+            plugin, stamp = self.entries[key]
+            if plugin.allowed == allow or (plugin.alias and alias != plugin.alias):
+                raise HTTPException(409, "The alias or its access has changed. Rescan first.")
+            if not allow:
+                inactive[alias] = active.pop(alias)
+                continue
             if not stamp or plugin.fingerprint() != stamp:
-                raise HTTPException(
-                    409, "The plugin changed or is missing. Rescan before allowing it."
-                )
+                raise HTTPException(409, "The plugin changed or is missing. Rescan first.")
             if plugin.kind == "effect":
-                raise HTTPException(
-                    422, "This host renders instruments. Effects cannot receive MIDI routes."
-                )
+                raise HTTPException(422, "Effects cannot receive MIDI routes.")
             if alias in active or (not plugin.alias and alias in inactive):
-                raise HTTPException(409, "This alias is already in use. Choose another.")
-            if len(active) >= 64:
-                raise HTTPException(409, "The 64-instrument limit has been reached.")
+                raise HTTPException(409, f"Alias '{alias}' is already in use. Choose another.")
             active[alias] = (
                 inactive.pop(alias)
                 if plugin.alias
                 else Instrument(vst3=str(plugin.path), plugin_name=plugin.plugin_name)
             )
-        else:
-            inactive[alias] = active.pop(alias)
 
-        updated = _update_yaml(self.raw, alias, allow, settings, self.path)
+        aliases = [alias for _, alias in items]
+        updated = _update_yaml(self.raw, aliases, allow, settings, self.path)
+        failures = {}
         if allow:
-            check_instrument(settings, alias)
-        if self.raw != self._read() or (allow and plugin.fingerprint() != stamp):
-            raise HTTPException(
-                409, "Configuration or plugin changed during validation. Rescan first."
-            )
+            for index, (key, alias) in enumerate(items, 1):
+                plugin, stamp = self.entries[key]
+                if bulk:
+                    self.checking = {"index": index, "total": len(items), "alias": alias}
+                    # Earlier checks may have taken minutes.
+                    if plugin.fingerprint() != stamp or self.raw != self._read():
+                        raise HTTPException(409, "Configuration or plugin changed. Rescan first.")
+                try:
+                    check_instrument(settings, alias)
+                except HTTPException as exc:
+                    if not bulk or exc.status_code != 422:
+                        raise
+                    failures[alias] = exc.detail
+                    spec = active.pop(alias)
+                    if plugin.alias:
+                        inactive[alias] = spec
+            if failures:
+                aliases = [alias for alias in aliases if alias not in failures]
+                if aliases:
+                    updated = _update_yaml(self.raw, aliases, allow, settings, self.path)
+        if aliases:
+            self._save(updated, [self.entries[key] for key, _ in items] if allow else [])
+        snapshot = self._snapshot()
+        if bulk:
+            snapshot.update(enabled=aliases, failed=failures)
+        return snapshot
+
+    def _save(self, updated: bytes, checked: list[tuple[Plugin, str]]) -> None:
         with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
             temp = Path(staging) / "config.yaml"
             with temp.open("xb") as file:
@@ -182,5 +222,8 @@ class Whitelist:
                 temp.chmod(self.path.stat().st_mode & 0o777)
             else:
                 temp.chmod(0o600)
+            if self.raw != self._read() or any(p.fingerprint() != stamp for p, stamp in checked):
+                raise HTTPException(
+                    409, "Configuration or plugin changed during validation. Rescan first."
+                )
             temp.replace(self.path)
-        return self._snapshot()
