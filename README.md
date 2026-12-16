@@ -10,8 +10,8 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on x64 Win
 
 Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell. This opens **Plugin library** in your browser. You can set up the whitelist before starting the renderer. The first approved instrument creates `config.yaml`.
 
-1. Search by plugin, vendor or alias. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
-2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Effects are view-only. Files without recognized metadata appear as **Unverified**. Legacy VST2 DLLs are outside this host's scope.
+1. Search by plugin, vendor, alias, category or description. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
+2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Plugins that declare themselves as effects are view-only. Legacy VST2 DLLs are outside this host's scope.
 3. To enable several instruments, select rows using the shortcuts below or click **Select all** to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Each approved selection runs in the background. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
 4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
 
@@ -19,7 +19,7 @@ The dashboard listens only on `127.0.0.1:8766` with a fresh private credential f
 
 #### Instrument checks
 
-Choose **Parallel checks** in the right panel. **Auto** uses 60% of the logical CPUs available to the host process, rounded to the nearest whole number, with a minimum of one and a maximum of 64. For example, an 8-core host runs up to 5 checks and a 16-core host runs up to 10. You can also set a fixed limit of **1–8**. Choose **1** for serial checks or to reduce memory use with large sample libraries. The browser remembers the setting for that dashboard address.
+Choose **Parallel checks** in the left panel. On narrow screens the panel appears above the library. **Auto** uses 60% of the logical CPUs available to the host process, rounded to the nearest whole number, with a minimum of one and a maximum of 64. For example, an 8-core host runs up to 5 checks and a 16-core host runs up to 10. You can also set a fixed limit of **1–8**. Choose **1** for serial checks or to reduce memory use with large sample libraries. The browser remembers the setting for that dashboard address.
 
 Single additions and batches share one queue. Raising the limit starts waiting checks immediately. Lowering it lets current checks finish. Each check uses a separate temporary process. The render service continues to serialize audio renders.
 
@@ -27,15 +27,24 @@ The panel shows **Working** while checks run and **Idle** when the queue empties
 
 Only the pending instruments, their aliases and their whitelist slots are reserved. Keep searching, exporting, rescanning, editing other instruments or submitting another selection. The dashboard checks for external file changes before saving each batch.
 
-#### Plugin names and icons
+#### Plugin types and descriptions
 
-The dashboard looks up familiar names in the offline catalog in `admin_ui/plugin_catalog.js`. Select a row to read its description in **Plugin details**, or search for a category such as **Woodwinds**. A name match supplies display hints only. Installation metadata determines the scanned type and a native check is still required for access. Unrecognized names retain their standard type icon. The catalog contains no installation paths or user aliases.
+The **Type** column shows where each classification came from. The dashboard uses the first available source.
+
+| Source | How the dashboard identifies the type |
+| --- | --- |
+| **VST3** | The installed plugin declares an instrument or effect in [Steinberg’s optional `moduleinfo.json` file](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/VST%2BModule%2BArchitecture/ModuleInfo-JSON.html). The scanner also reads the vendor and version when available. |
+| **Checked** | The installed plugin passed an instrument check and was enabled during this admin session. The label expires when the file changes, the alias is removed or the admin process restarts. |
+| **Catalog** | The plugin name matches an offline entry for an instrument, effect, utility, host or shell. This suggestion never grants access or overrides a reported type. |
+| **Unverified** | No source identified the type. A plugin can have this label before any check has run. |
+
+Use **All types** to filter by the displayed type. The list shows icons and short descriptions from `admin_ui/plugin_catalog.js`. Select a row for the full description in **Plugin details**. Try searching for **Woodwinds** or **breathier tone**. The catalog contains no installation paths or user aliases.
 
 #### Exporting the plugin list
 
 Click **Export** and choose **Download CSV** for a spreadsheet or **Download JSON** for scripts. The browser downloads every entry from the latest scan, including effects, unverified plugins and missing installations. Filters and selections do not narrow the export. To include nonstandard Windows installation locations, use **Scan folders → Scan all drives** first.
 
-Each entry includes its name, vendor, version, type, saved alias, access status, whitelist membership, file presence and local path. Review paths before sharing. Temporary scan IDs and unsaved edits are excluded. CSV prefixes formula-like values with an apostrophe. JSON preserves the original values.
+Each entry includes its name, vendor, version, saved alias, access status, whitelist membership, file presence and local path. The `kind` field preserves the raw scan result. The dashboard adds `display_kind`, `kind_source`, `category` and `description` to both formats. Review paths before sharing. Temporary scan IDs and unsaved edits are excluded. CSV prefixes formula-like values with an apostrophe. JSON preserves the original values.
 
 #### Selecting plugins
 
@@ -50,7 +59,7 @@ Each entry includes its name, vendor, version, type, saved alias, access status,
 | Ctrl+A | Select all available results in the current view |
 | Esc or click empty list space | Clear the selection |
 
-Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold Shift to extend the range. Filtering keeps your selections but resets the range start if it disappears. Missing files, effects and whitelisted instruments are skipped. Selection alone never loads plugins or changes the whitelist.
+Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold Shift to extend the range. Filtering keeps your selections but resets the range start if it disappears. Missing files, VST3-declared effects and whitelisted instruments are skipped. Selection alone never loads plugins or changes the whitelist.
 
 ### Patches and manual configuration
 

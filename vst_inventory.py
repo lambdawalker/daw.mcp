@@ -3,11 +3,13 @@
 import hashlib
 import json
 import os
-import re
 import stat
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+import json5
 
 from models import Settings
 
@@ -97,6 +99,52 @@ def _label(value: object) -> str:
     )
 
 
+def _kind(tags: object) -> str:
+    # Module info usually lists tags. Some vendors keep the factory's pipe-separated form.
+    if isinstance(tags, str):
+        tags = [tags]
+    if not isinstance(tags, list):
+        return "unknown"
+    categories = {
+        tag.strip().casefold()
+        for group in tags
+        if isinstance(group, str)
+        for tag in group.split("|")
+    }
+    if "instrument" in categories:
+        return "instrument"
+    return "effect" if "fx" in categories else "unknown"
+
+
+def _parse_classes(data: bytes) -> dict[str, tuple[str, str, str]]:
+    # Most manifests are plain JSON. VST3 also permits JSON5 comments,
+    # trailing commas and single-quoted strings.
+    text = data.decode("utf-8-sig")
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        doc = json5.loads(text)
+    factory = doc.get("Factory Info")
+    vendor = _label(factory.get("Vendor")) if isinstance(factory, dict) else ""
+    version = _label(doc.get("Version"))
+    classes = {}
+    for item in doc.get("Classes", []):
+        if not isinstance(item, dict):
+            continue
+        name = _label(item.get("Name"))
+        if not name or item.get("Category") != "Audio Module Class":
+            continue
+        classes[name] = (
+            _kind(item.get("Sub Categories")),
+            _label(item.get("Vendor")) or vendor,
+            _label(item.get("Version")) or version,
+        )
+    return classes
+
+
+_cached_classes = lru_cache(maxsize=512)(_parse_classes)
+
+
 def _classes(path: Path) -> dict[str, tuple[str, str, str]]:
     """Read the optional Steinberg manifest. Older binaries may have no metadata."""
     if not path.is_dir():
@@ -110,23 +158,11 @@ def _classes(path: Path) -> dict[str, tuple[str, str, str]]:
                 data = source.read(2_000_001)
             if len(data) > 2_000_000:
                 continue
-            # The SDK emits trailing commas, including after nested array entries.
-            doc = json.loads(re.sub(r",\s*([}\]])", r"\1", data.decode("utf-8-sig")))
-            classes = {}
-            for item in doc.get("Classes", []):
-                name = _label(item.get("Name"))
-                if not name or item.get("Category") != "Audio Module Class":
-                    continue
-                tags = item.get("Sub Categories", [])
-                kind = (
-                    "instrument"
-                    if "Instrument" in tags
-                    else "effect"
-                    if "Fx" in tags
-                    else "unknown"
-                )
-                classes[name] = (kind, _label(item.get("Vendor")), _label(item.get("Version")))
-            return classes
+            # A refresh after each batch can revisit hundreds of unchanged files.
+            # Cache only small manifests, keyed by content so edits take effect immediately.
+            if len(data) <= 16_384:
+                return _cached_classes(data)
+            return _parse_classes(data)
         except (OSError, ValueError, AttributeError, TypeError, RuntimeError):
             continue
     return {}

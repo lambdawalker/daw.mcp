@@ -132,6 +132,7 @@ class Whitelist:
     def __init__(self, path: Path = CONFIG_FILE):
         self.path = path
         self.entries: dict[str, tuple[Plugin, str]] = {}
+        self._checked: set[str] = set()
         self.paths: set[Path] = set()
         self.roots: list[Path] = []
         self.skipped = 0
@@ -171,7 +172,7 @@ class Whitelist:
             self._refresh(raw)
             return self._view()
 
-    def _refresh(self, raw: bytes) -> None:
+    def _refresh(self, raw: bytes, approved: tuple[str, ...] = ()) -> None:
         try:
             settings = parse_config(raw, self.path)
         except (yaml.YAMLError, ValueError) as exc:
@@ -184,8 +185,13 @@ class Whitelist:
         previous.update({(c.plugin, c.stamp): c.key for c in self._reserved.values()})
         entries = {}
         rows = []
+        checked = set()
         for plugin in inventory(self.paths, settings):
             stamp = plugin.fingerprint()
+            # A saved alias alone is not proof of a successful native check.
+            # Bind that evidence to the current installation for this admin session.
+            if plugin.allowed and stamp and (plugin.alias in approved or stamp in self._checked):
+                checked.add(stamp)
             key = previous.get((plugin, stamp)) or secrets.token_urlsafe(18)
             entries[key] = (plugin, stamp)
             rows.append(
@@ -194,6 +200,7 @@ class Whitelist:
                     "name": plugin.name,
                     "path": str(plugin.path),
                     "kind": plugin.kind,
+                    "checked_instrument": stamp in checked,
                     "version": plugin.version,
                     "vendor": plugin.vendor,
                     "alias": plugin.alias,
@@ -203,6 +210,7 @@ class Whitelist:
             )
         self.raw = raw
         self.entries = entries
+        self._checked = checked
         self._revision += 1
         self._catalog = {
             "plugins": rows,
@@ -388,7 +396,7 @@ class Whitelist:
                     if check.status == "passed":
                         self._add(settings, check)
                 updated = _update_yaml(self.raw, enabled, True, settings, self.path)
-                self._save(updated, [(c.plugin, c.stamp) for c in batch.checks])
+                self._save(updated, batch.checks)
         except HTTPException as exc:
             batch.abort = exc
         except Exception:
@@ -409,7 +417,7 @@ class Whitelist:
         else:
             batch.result.set_result({**self._view(), "enabled": enabled, "failed": failed})
 
-    def _save(self, updated: bytes, checked: list[tuple[Plugin, str]]) -> None:
+    def _save(self, updated: bytes, checks: list[Check]) -> None:
         with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
             temp = Path(staging) / "config.yaml"
             with temp.open("xb") as file:
@@ -420,10 +428,10 @@ class Whitelist:
                 temp.chmod(self.path.stat().st_mode & 0o777)
             else:
                 temp.chmod(0o600)
-            if self.raw != self._read() or any(p.fingerprint() != stamp for p, stamp in checked):
+            if self.raw != self._read() or any(c.plugin.fingerprint() != c.stamp for c in checks):
                 raise HTTPException(
                     409, "Configuration or plugin changed during validation. Rescan first."
                 )
             temp.replace(self.path)
             self.raw = updated
-            self._refresh(updated)
+            self._refresh(updated, tuple(c.alias for c in checks if c.status == "passed"))

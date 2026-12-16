@@ -2,7 +2,40 @@
 
 const $ = selector => document.querySelector(selector);
 const tabs = document.querySelectorAll("[data-filter]");
-const kinds = { instrument: "Instrument", effect: "Effect", unknown: "Unverified" };
+const kinds = {
+  instrument: "Instrument", effect: "Effect", utility: "Utility", host: "Host", unknown: "Unverified",
+};
+const sources = {
+  vst3: { name: "VST3", hint: "The installed plugin reports this type in moduleinfo.json." },
+  check: { name: "Checked", hint: "This installation passed an instrument check in this session." },
+  catalog: { name: "Catalog", hint: "Suggested by an offline name match. Compatibility still requires a check." },
+  unknown: { name: "", hint: "No reported type, successful check or catalog match." },
+};
+
+// Keep the original scan kind for access decisions and exports. An offline
+// description can help identify a plugin but cannot verify the installation.
+function describePlugin(p) {
+  p.info = pluginInfo(p.name);
+  if (p.kind !== "unknown") {
+    p.source = "vst3";
+    p.displayKind = p.kind;
+  } else if (p.checked_instrument) {
+    p.source = "check";
+    p.displayKind = "instrument";
+  } else {
+    p.source = p.info ? "catalog" : "unknown";
+    p.displayKind = p.info?.kind ?? "unknown";
+  }
+  // Different products can share a name. Never describe a reported effect as a synth, or vice versa.
+  if ((p.displayKind === "effect" && p.info?.kind === "instrument")
+    || (p.displayKind === "instrument" && p.info?.kind === "effect")) p.info = null;
+  return p;
+}
+
+function typeLabel(p) {
+  return [kinds[p.displayKind], sources[p.source].name].filter(Boolean).join(" · ");
+}
+
 const filters = {
   all: () => true,
   allowed: p => p.allowed,
@@ -97,6 +130,8 @@ function exportInventory(format) {
   const records = plugins.map(p => ({
     name: p.name, vendor: p.vendor, version: p.version, kind: p.kind,
     alias: p.alias, access: accessLabel(p), whitelisted: p.allowed, present: p.present, path: p.path,
+    display_kind: p.displayKind, kind_source: p.source,
+    category: p.info?.category ?? "", description: p.info?.description ?? "",
   }));
   if (!records.length) return;
 
@@ -172,6 +207,8 @@ function validate() {
     else error = aliasError(p, alias);
   }
   let hint = "The agent uses this ID when requesting a render.";
+  if (p.source === "catalog" && ["effect", "utility"].includes(p.displayKind))
+    hint = "The catalog suggests this plugin may not accept MIDI. Check only if you expect an instrument.";
   if (p.alias && !p.allowed) hint = "Adding this alias restores its saved patch and settings.";
   if (p.allowed && !p.present) hint = "Still whitelisted. Remove the alias to revoke access.";
   $("#hint").textContent = error || hint;
@@ -201,7 +238,9 @@ function select(p, scroll = false) {
   $("#vendor").textContent = [p.info?.category, p.vendor, p.version && "v" + p.version].filter(Boolean).join("  ·  ") || "Unknown vendor";
   $("#description").hidden = !p.info;
   $("#description").textContent = p.info?.description ?? "";
-  $("#type").textContent = kinds[p.kind];
+  $("#type").textContent = kinds[p.displayKind];
+  $("#type").title = $("#typeSource").title = sources[p.source].hint;
+  $("#typeSource").textContent = sources[p.source].name;
   $("#status").replaceChildren(status(p));
   $("#aliasBox").hidden = !p.alias && p.kind === "effect";
   const job = jobFor(p);
@@ -214,14 +253,14 @@ function select(p, scroll = false) {
   if (job) $("#edit").textContent = checkLabels[job.status];
   $("#edit").hidden = !p.allowed && p.kind === "effect";
   validate();
-  if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $("aside").scrollIntoView();
+  if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $(".inspector").scrollIntoView();
 }
 
 function pluginRow(p) {
   const row = node("tr");
   row.id = p.id;
   const identity = node("div", undefined, "identity");
-  const tile = node("span", undefined, "tile " + p.kind + (p.info ? " catalog" : ""));
+  const tile = node("span", undefined, "tile " + p.displayKind + (p.info ? " catalog" : ""));
   if (p.info) {
     const ns = "http://www.w3.org/2000/svg";
     const graphic = document.createElementNS(ns, "svg");
@@ -231,15 +270,25 @@ function pluginRow(p) {
     path.setAttribute("d", p.info.icon);
     graphic.append(path);
     tile.append(graphic);
-  } else tile.append(icon(p.kind));
+  } else tile.append(icon(p.displayKind));
   const name = node("button", p.name);
   name.title = p.info ? p.name + " · " + p.info.description : p.name;
   const labels = node("div");
-  labels.append(name, node("small", p.vendor || p.info?.category || "Unknown vendor"));
+  labels.append(name, node("small", typeLabel(p), "compact-type"));
+  if (p.info) {
+    const summary = node("small", p.info.description, "summary");
+    summary.title = p.info.description;
+    labels.append(summary);
+  } else labels.append(node("small", p.vendor || "Unknown vendor"));
   identity.append(tile, labels);
-  const alias = node("span", jobFor(p)?.alias ?? p.alias ?? "—", "alias");
+  const type = node("div", kinds[p.displayKind], "plugin-type");
+  type.title = sources[p.source].hint;
+  if (sources[p.source].name) type.append(node("small", sources[p.source].name));
+  const aliasValue = jobFor(p)?.alias ?? p.alias;
+  const alias = node("span", aliasValue ?? "—", "alias");
   alias.title = alias.textContent;
-  for (const value of [identity, kinds[p.kind], alias, status(p)]) {
+  if (aliasValue) labels.append(node("small", aliasValue, "alias"));
+  for (const value of [identity, type, alias, status(p)]) {
     const cell = node("td");
     cell.append(value);
     row.append(cell);
@@ -265,8 +314,8 @@ function render(preferred = current, resetScroll = true) {
   const kind = $("#kind").value;
   finishDrag();
   dismissMenu();
-  const results = plugins.filter(p => filters[filter](p) && (!kind || p.kind === kind)
-    && [p.name, p.vendor, p.alias, p.path, p.info?.category].some(s => s?.toLowerCase().includes(query)));
+  const results = plugins.filter(p => filters[filter](p) && (!kind || p.displayKind === kind)
+    && [p.name, p.vendor, p.alias, p.path, p.info?.category, p.info?.description].some(s => s?.toLowerCase().includes(query)));
   displayed = results;
   $("#rows").replaceChildren(...results.map(pluginRow));
   if (resetScroll) $(".scroll").scrollTop = 0;
@@ -575,7 +624,8 @@ $("#review").onclick = () => {
   $("#reviewList").replaceChildren(...Array.from(chosen, p => {
     const row = node("li");
     const details = node("div");
-    details.append(node("strong", p.name), node("small", p.alias ? "Restore" : kinds[p.kind], p.kind), node("code", p.path));
+    const label = (p.alias ? "Restore · " : "") + typeLabel(p);
+    details.append(node("strong", p.name), node("small", label, p.displayKind), node("code", p.path));
     const input = node("input");
     input.setAttribute("aria-label", "Alias for " + p.name);
     input.maxLength = 48;
@@ -679,11 +729,10 @@ function syncBusyRows() {
 function loadCatalog(data, reset) {
   const old = new Map(plugins.map(p => [p.id, p]));
   if (reset) chosen.clear();
-  const rank = p => p.allowed ? 0 : p.kind === "instrument" ? 1 : p.kind === "unknown" ? 2 : 3;
+  const rank = p => p.allowed ? 0 : p.displayKind === "instrument" ? 1 : p.displayKind === "unknown" ? 2 : 3;
   plugins = data.plugins.map(p => {
     if (!reset && old.has(p.id)) return old.get(p.id);
-    p.info = pluginInfo(p.name);
-    return p;
+    return describePlugin(p);
   }).sort((a, b) => rank(a) - rank(b));
   configureChecks(data.check_limits);
   $("#export").disabled = !plugins.length;

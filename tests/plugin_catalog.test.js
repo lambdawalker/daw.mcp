@@ -11,12 +11,24 @@ test("distinct instruments have stroked icons and display-only descriptions", ()
   const icons = new Set();
   for (const name of names) {
     const info = pluginInfo(name);
-    assert.deepEqual(Object.keys(info).sort(), ["category", "description", "icon"]);
+    assert.deepEqual(Object.keys(info).sort(), ["category", "description", "icon", "kind"]);
+    assert.equal(info.kind, "instrument");
     assert.ok(info.category && info.description);
     assert.match(info.icon, /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9., +\-]+$/);
     icons.add(info.icon);
   }
   assert.equal(icons.size, names.length);
+});
+
+test("mixed families keep the type of each product", () => {
+  for (const [kind, names] of Object.entries({
+    instrument: ["FabFilter One", "FabFilter Twin 2", "Surge XT", "MODO DRUM", "SWAM Bass Tuba"],
+    effect: ["FabFilter Micro", "FabFilter Pro-C 2", "Surge XT Effects", "TR5 Dyna-Mu", "RX 9 De-click"],
+    utility: ["RX 10 Connect", "dubler-midi-capture", "TR5 Metering", "Youlean Loudness Meter 2"],
+    host: ["Komplete Kontrol", "Reason Rack Plugin", "WaveShell1-VST3 14.0_x64"],
+  })) {
+    for (const name of names) assert.equal(pluginInfo(name).kind, kind, name);
+  }
 });
 
 test("supported versions share entries without collapsing distinct modules", () => {
