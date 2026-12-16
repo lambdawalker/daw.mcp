@@ -12,10 +12,24 @@ Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell.
 
 1. Search by plugin, vendor or alias. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
 2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Effects are view-only. Files without recognized metadata appear as **Unverified**. Legacy VST2 DLLs are outside this host's scope.
-3. To enable several instruments, select rows using the shortcuts below or click **Select all** to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Checks run one at a time. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
+3. To enable several instruments, select rows using the shortcuts below or click **Select all** to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Each approved selection runs in the background. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
 4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
 
 The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
+
+#### Instrument checks
+
+Choose **Parallel checks** in the right panel. **Auto** uses 60% of the logical CPUs available to the host process, rounded to the nearest whole number, with a minimum of one and a maximum of 64. For example, an 8-core host runs up to 5 checks and a 16-core host runs up to 10. You can also set a fixed limit of **1–8**. Choose **1** for serial checks or to reduce memory use with large sample libraries. The browser remembers the setting for that dashboard address.
+
+Single additions and batches share one queue. Raising the limit starts waiting checks immediately. Lowering it lets current checks finish. Each check uses a separate temporary process. The render service continues to serialize audio renders.
+
+The panel shows **Working** while checks run and **Idle** when the queue empties. The bar counts completed checks across selections, including failures. **Passed** means a check succeeded and is waiting for its batch to save. **Enabled** means it was saved. Failed entries show the reason and stay disabled. Results remain visible until the next run. Refreshing the page reconnects to checks in the running admin process.
+
+Only the pending instruments, their aliases and their whitelist slots are reserved. Keep searching, exporting, rescanning, editing other instruments or submitting another selection. The dashboard checks for external file changes before saving each batch.
+
+#### Plugin names and icons
+
+The dashboard looks up familiar names in the offline catalog in `admin_ui/plugin_catalog.js`. Select a row to read its description in **Plugin details**, or search for a category such as **Woodwinds**. A name match supplies display hints only. Installation metadata determines the scanned type and a native check is still required for access. Unrecognized names retain their standard type icon. The catalog contains no installation paths or user aliases.
 
 #### Exporting the plugin list
 
@@ -139,5 +153,7 @@ Run the optional browser tests against a synthetic plugin catalog with the follo
 uv run --locked --with playwright==1.62.0 playwright install chromium --only-shell
 uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection -v
 ```
+
+Run `node --test tests/plugin_catalog.test.js` to check the offline descriptions, icon data and fallback behavior. The dashboard itself does not require Node.
 
 Manage dependencies in `pyproject.toml` with `uv add` or `uv add --dev`. Commit `uv.lock` with any dependency changes. Regenerate the compatibility export with `uv export --locked --no-dev --no-emit-project --no-annotate --output-file requirements.txt`. CI checks that the export matches the lockfile.

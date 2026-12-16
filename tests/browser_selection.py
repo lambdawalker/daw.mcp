@@ -6,14 +6,18 @@ import json
 import os
 import secrets
 import socket
+import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import uvicorn
+from fastapi import HTTPException
 from playwright.sync_api import expect, sync_playwright
 
 from admin import HOST, create_admin
+from whitelist import Whitelist
 
 
 def catalog(count=12, slots=63):
@@ -21,7 +25,7 @@ def catalog(count=12, slots=63):
     return {
         "plugins": [
             {
-                "id": f"plugin-{i}",
+                "id": f"plugin-{i:017d}",
                 "name": name,
                 "kind": "effect" if name == "Reverb" else "instrument",
                 "allowed": name == "Allowed",
@@ -36,16 +40,20 @@ def catalog(count=12, slots=63):
         "sample_rate": 44100,
         "bit_depth": 24,
         "slots_remaining": slots,
+        "serial": 1,
+        "revision": 1,
+        "check_limits": {"auto": 5, "cores": 8, "max_manual": 8},
+        "work": {"active": [], "total": 0, "completed": 0, "failed": 0, "limit": 5, "items": []},
         "folders": [],
         "skipped": 0,
         "can_scan_drives": False,
     }
 
 
-class SelectionTest(unittest.TestCase):
+class BrowserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.library = Mock()
+        cls.library = cls.make_library()
         token = secrets.token_urlsafe(32)
         sock = cls.enterClassContext(socket.socket())
         sock.bind((HOST, 0))
@@ -61,6 +69,10 @@ class SelectionTest(unittest.TestCase):
         pw = cls.enterClassContext(sync_playwright())
         cls.browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         cls.addClassCleanup(cls.browser.close)
+
+
+class SelectionTest(BrowserTest):
+    make_library = Mock
 
     def setUp(self):
         self.library.reset_mock()
@@ -145,7 +157,7 @@ class SelectionTest(unittest.TestCase):
         self.check()
         self.library.scan.return_value = catalog(slots=3)
         self.page.locator("#rescan").click()
-        expect(self.page.locator("#busy")).not_to_be_visible()
+        expect(self.page.locator("#rescan")).to_be_enabled()
         self.row(5).click()
         self.row(1).click(modifiers=["Shift"])
         self.check(3, 4, 5)
@@ -337,3 +349,91 @@ class SelectionTest(unittest.TestCase):
         expect(page.locator("#selectedCount")).to_have_text("2")
         rows.nth(1).tap()
         expect(page.locator("#rows button[aria-pressed=true]")).to_have_text(["Keys 03"])
+
+
+class CheckPanelTest(BrowserTest):
+    @classmethod
+    def make_library(cls):
+        folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        for name in ["Pianoteq 7", "SWAM Alto Sax 3", "SWAM Violin 3", "Unknown", "Vital"]:
+            (folder / (name + ".vst3")).touch()
+        cls.enterClassContext(patch("whitelist.standard_folders", return_value=[folder]))
+        cls.enterClassContext(patch("whitelist.available_cores", return_value=8))
+        return Whitelist(folder / "config.yaml")
+
+    def test_live_work_while_selecting_other_instruments(self):
+        release = threading.Event()
+
+        def check(_, alias):
+            if alias == "pianoteq-7":
+                release.wait(25)
+            elif alias == "swam-alto-sax-3":
+                raise HTTPException(422, "Sample check failed")
+
+        self.enterContext(patch("whitelist.check_instrument", side_effect=check))
+        self.addCleanup(release.set)
+        page = self.browser.new_page(viewport={"width": 1280, "height": 820})
+        self.addCleanup(page.close)
+        errors = []
+        page.on("pageerror", lambda err: errors.append(err))
+        page.goto(self.url)
+        state = page.locator("#workState")
+        limit = page.get_by_label("Parallel checks")
+        expect(limit).to_be_enabled()
+        expect(limit).to_have_value("auto")
+        expect(limit.locator("option:checked")).to_have_text("Auto (5)")
+        expect(state).to_have_text("Idle")
+        limit.select_option("1")
+        page.reload()
+        expect(limit).to_have_value("1")
+        expect(page.locator("#rows .catalog svg path")).to_have_count(4)
+        expect(page.locator("#type")).to_have_text("Unverified")
+        expect(page.locator("#description")).to_be_visible()
+        rows = page.locator("#rows tr")
+        rows.nth(0).click()
+        rows.nth(1).click(modifiers=["Shift"])
+        page.locator("#review").click()
+        page.locator("#enable").click()
+        expect(state).to_have_text("Working")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        expect(page.locator("#activeChecks [data-state=checking]")).to_contain_text("Pianoteq")
+        expect(page.locator("#activeChecks [data-state=queued]")).to_contain_text("SWAM Alto")
+        expect(page.locator("#rows tr[data-pending]")).to_have_count(2)
+        expect(page.locator("#edit")).to_be_disabled()
+        page.locator("#selectAll").click()
+        expect(page.locator("#selectedCount")).to_have_text("3")
+        page.locator("#clearSelection").click()
+        page.reload()
+        expect(state).to_have_text("Working")
+        expect(page.locator("#rows tr[data-pending]")).to_have_count(2)
+        page.locator("#query").fill("Vital")
+        rows.first.click()
+        page.locator("#edit").click()
+        page.locator("#apply").click()
+        expect(page.locator("#activeChecks li")).to_have_count(3)
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        limit.select_option("2")
+        expect(page.locator("#progress")).to_have_text("2 of 3 checked")
+        expect(page.locator("#activeChecks")).to_contain_text("Sample check failed")
+        expect(page.locator("#checkBar")).to_have_attribute("value", "2")
+        expect(page.locator("#query")).to_have_value("Vital")
+        expect(rows.first).to_contain_text("Whitelisted")
+        page.locator("#query").fill("Violin")
+        rows.first.click()
+        page.locator("#alias").fill("violin-draft")
+        release.set()
+        expect(state).to_have_text("Idle")
+        expect(page.locator("#percent")).to_have_text("100%")
+        expect(page.locator("#checkCounts")).to_have_text("2 enabled · 1 failed")
+        expect(page.locator("#alias")).to_have_value("violin-draft")
+        expect(page.locator("#selectedCount")).to_have_text("1")
+        expect(page.locator("#query")).to_have_value("Violin")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        page.locator("#query").fill("")
+        expect(page.locator("#rows tr[data-pending]")).to_have_count(0)
+        page.locator("#rows").get_by_text("Unknown", exact=True).click()
+        expect(page.locator("#description")).to_be_hidden()
+        limit.select_option("auto")
+        page.reload()
+        expect(limit).to_have_value("auto")
+        self.assertFalse(errors)

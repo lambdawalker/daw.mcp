@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>Plugin library · daw.mcp</title>
   <link rel="stylesheet" href="/admin.css">
+  <script src="/plugin_catalog.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -24,6 +25,9 @@
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H4q-1 0-1-1V4q0-1 1-1h11q1 0 1 1v1"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
     <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="warning" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></symbol>
   </svg>
   <header>
     <div class="wrap brand">
@@ -89,7 +93,7 @@
           <span id="selectionHelp"><kbd>Shift</kbd> range <kbd>Ctrl</kbd> toggle <span>Drag to select</span></span>
           <span id="scanTime"></span><span id="slotCount" aria-live="polite" hidden></span></footer>
       </section>
-      <aside class="panel" aria-label="Plugin details">
+      <aside class="panel inspector" aria-label="Plugin details">
         <div class="detail-heading"><h2>Plugin details</h2><span class="format">VST3</span></div>
         <div class="empty" id="unselected">
           <svg><use href="#instrument"/></svg>
@@ -102,6 +106,7 @@
             <p id="vendor"></p>
           </div>
           <div class="body">
+            <p id="description" hidden></p>
             <div class="line"><span>Type</span><span id="type"></span></div>
             <div class="line"><span>Access</span><span id="status"></span></div>
             <div id="aliasBox">
@@ -118,6 +123,25 @@
             </div>
           </div>
         </div>
+      </aside>
+      <aside class="panel checks" id="checks" aria-label="Instrument checks">
+        <div class="detail-heading">
+          <h2>Instrument checks</h2>
+          <span class="status" id="workState" role="status">Idle</span>
+        </div>
+        <div class="check-settings">
+          <div class="line">
+            <label for="parallelChecks">Parallel checks</label>
+            <select id="parallelChecks" aria-describedby="parallelHint" disabled></select>
+          </div>
+          <p id="parallelHint"></p>
+        </div>
+        <div id="checkProgress">
+          <div class="line"><strong id="progress" aria-live="polite">No checks yet</strong><span id="percent">0%</span></div>
+          <progress id="checkBar" value="0" max="1" aria-label="Instrument checks completed"></progress>
+          <p id="checkCounts">Select instruments to start checking.</p>
+        </div>
+        <ul id="activeChecks" aria-label="Instrument check results"></ul>
       </aside>
     </div>
   </main>
@@ -172,15 +196,6 @@
       <button data-close autofocus>Cancel</button>
       <button id="enable" class="primary">Check and enable</button>
     </div>
-  </dialog>
-  <dialog id="issues" aria-labelledby="issuesTitle">
-    <h2 id="issuesTitle">Some plugins could not be enabled</h2>
-    <p id="summary"></p>
-    <ul id="failed"></ul>
-    <div class="actions"><button data-close autofocus>Done</button></div>
-  </dialog>
-  <dialog id="busy" aria-labelledby="progress">
-    <svg><use href="#refresh"/></svg><h2 id="progress">Scanning plugins…</h2>
   </dialog>
 </body>
 </html>

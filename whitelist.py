@@ -1,9 +1,14 @@
 """Host-side transactions for the local VST3 catalog."""
 
 import io
+import logging
 import os
 import secrets
 import tempfile
+import threading
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -15,6 +20,36 @@ from ruamel.yaml.scalarstring import SingleQuotedScalarString
 from models import CONFIG_FILE, MAX_INSTRUMENTS, Instrument, Settings, parse_config
 from vst_inventory import Plugin, discover, fixed_drives, inventory, standard_folders
 from worker import RenderWorker
+
+MAX_MANUAL_CHECKS = 8
+
+
+def available_cores() -> int:
+    """Count logical CPUs available to the host, respecting process affinity on Python 3.12."""
+    try:
+        if hasattr(os, "sched_getaffinity"):
+            return len(os.sched_getaffinity(0)) or 1
+        if os.name == "nt":
+            import ctypes
+
+            kernel = ctypes.windll.kernel32
+            handle = ctypes.c_void_p(kernel.GetCurrentProcess())
+            process, system = ctypes.c_size_t(), ctypes.c_size_t()
+            ok = kernel.GetProcessAffinityMask(handle, ctypes.byref(process), ctypes.byref(system))
+            if ok and process.value:
+                return process.value.bit_count()
+    except OSError:
+        pass
+    return os.cpu_count() or 1
+
+
+def check_limits() -> dict[str, int]:
+    cores = available_cores()
+    return {
+        "cores": cores,
+        "auto": min(MAX_INSTRUMENTS, max(1, round(cores * 0.6))),
+        "max_manual": MAX_MANUAL_CHECKS,
+    }
 
 
 def check_instrument(settings: Settings, alias: str) -> None:
@@ -75,6 +110,24 @@ def _update_yaml(
         raise HTTPException(409, "Cannot preserve this YAML safely. No changes saved.") from exc
 
 
+@dataclass
+class Check:
+    key: str
+    alias: str
+    plugin: Plugin
+    stamp: str
+    status: str = "queued"
+    error: str = ""
+
+
+@dataclass
+class Batch:
+    checks: list[Check]
+    settings: Settings
+    result: Future = field(default_factory=Future)
+    abort: HTTPException | None = None
+
+
 class Whitelist:
     def __init__(self, path: Path = CONFIG_FILE):
         self.path = path
@@ -83,7 +136,18 @@ class Whitelist:
         self.roots: list[Path] = []
         self.skipped = 0
         self.raw = b""
-        self.checking: dict | None = None
+        self._lock = threading.Lock()
+        self._catalog: dict = {}
+        self._revision = 0
+        self._serial = 0
+        # Only active checks take a thread. Each thread supervises a separate native process.
+        self._pool = ThreadPoolExecutor(max_workers=MAX_INSTRUMENTS, thread_name_prefix="vst")
+        self._waiting: deque[tuple[Batch, Check]] = deque()
+        self._running = 0
+        self._limit = check_limits()["auto"]
+        self._reserved: dict[str, Check] = {}
+        self._recent: deque[Check] = deque(maxlen=MAX_INSTRUMENTS)
+        self._finished = self._failed = 0
 
     def _read(self) -> bytes:
         if self.path.is_symlink():
@@ -94,26 +158,35 @@ class Whitelist:
             return b"instruments: {}\n"
 
     def scan(self, full: bool) -> dict:
-        self.entries.clear()
-        self.roots = fixed_drives() if full else standard_folders()
-        if full and not self.roots:
+        roots = fixed_drives() if full else standard_folders()
+        if full and not roots:
             raise HTTPException(400, "Full drive scanning is available on Windows.")
-        self.paths, self.skipped = discover(self.roots)
-        return self._snapshot()
+        # A drive scan should never hold up a native check or a completed batch.
+        paths, skipped = discover(roots)
+        with self._lock:
+            raw = self._read()
+            if self._reserved and self.raw != raw:
+                raise HTTPException(409, "Configuration changed. Rescan after checks finish.")
+            self.roots, self.paths, self.skipped = roots, paths, skipped
+            self._refresh(raw)
+            return self._view()
 
-    def _snapshot(self) -> dict:
-        self.raw = self._read()
+    def _refresh(self, raw: bytes) -> None:
         try:
-            settings = parse_config(self.raw, self.path)
+            settings = parse_config(raw, self.path)
         except (yaml.YAMLError, ValueError) as exc:
             raise HTTPException(
                 409, "Fix the invalid config.yaml and rescan. No changes saved."
             ) from exc
+        # Reuse IDs only for unchanged installations. A pending approval stays bound
+        # to its original plugin and fingerprint even if the scan scope changes.
+        previous = {entry: key for key, entry in self.entries.items()} if raw == self.raw else {}
+        previous.update({(c.plugin, c.stamp): c.key for c in self._reserved.values()})
         entries = {}
         rows = []
         for plugin in inventory(self.paths, settings):
-            key = secrets.token_urlsafe(18)
             stamp = plugin.fingerprint()
+            key = previous.get((plugin, stamp)) or secrets.token_urlsafe(18)
             entries[key] = (plugin, stamp)
             rows.append(
                 {
@@ -128,10 +201,13 @@ class Whitelist:
                     "present": bool(stamp),
                 }
             )
+        self.raw = raw
         self.entries = entries
-        return {
+        self._revision += 1
+        self._catalog = {
             "plugins": rows,
             "slots_remaining": MAX_INSTRUMENTS - len(settings.instruments),
+            "check_limits": check_limits(),
             "folders": [str(root) for root in self.roots],
             "skipped": self.skipped,
             "can_scan_drives": os.name == "nt",
@@ -139,77 +215,199 @@ class Whitelist:
             "bit_depth": settings.bit_depth,
         }
 
+    def progress(self, revision: str | None = None) -> dict:
+        with self._lock:
+            return self._view(revision)
+
+    def _view(self, revision: str | None = None) -> dict:
+        # Polls carry only the work report until a scan or a commit changes the library.
+        self._serial += 1
+        pending = list(self._reserved.values())
+        active = [c.alias for c in pending if c.status == "checking"]
+        work = {
+            "limit": self._limit,
+            "active": active,
+            "total": self._finished + len(pending),
+            "completed": self._finished + sum(c.status in ("passed", "failed") for c in pending),
+            "failed": self._failed + sum(c.status == "failed" for c in pending),
+            "items": [
+                {
+                    "id": c.key,
+                    "name": c.plugin.name,
+                    "alias": c.alias,
+                    "status": c.status,
+                    "error": c.error,
+                    "pending": is_pending,
+                }
+                for group, is_pending in ((pending, True), (self._recent, False))
+                for c in group
+            ],
+        }
+        return {
+            **(self._catalog if revision != str(self._revision) else {}),
+            "revision": self._revision,
+            "serial": self._serial,
+            "slots_remaining": self._catalog.get("slots_remaining", 0) - len(pending),
+            "work": work,
+        }
+
+    def set_parallel_checks(self, parallel_checks: int | None) -> dict:
+        with self._lock:
+            self._limit = check_limits()["auto"] if parallel_checks is None else parallel_checks
+            self._dispatch()
+            return self._view()
+
     def change(self, key: str, allow: bool, alias: str) -> dict:
-        return self._apply([(key, alias)], allow, bulk=False)
+        if allow:
+            result = self.enable_many([(key, alias)])
+            if alias in result["failed"]:
+                raise HTTPException(422, result["failed"][alias])
+            return result
+        with self._lock:
+            self._validate_ids([(key, alias)])
+            plugin, _ = self.entries[key]
+            if not plugin.allowed or plugin.alias != alias:
+                raise HTTPException(409, "The alias or its access has changed. Rescan first.")
+            settings = parse_config(self.raw, self.path)
+            settings.disabled_instruments[alias] = settings.instruments.pop(alias)
+            self._save(_update_yaml(self.raw, [alias], False, settings, self.path), [])
+            return self._view()
 
-    def enable_many(self, items: list[tuple[str, str]]) -> dict:
-        try:
-            return self._apply(items, True, bulk=True)
-        finally:
-            self.checking = None
-
-    def _apply(self, items: list[tuple[str, str]], allow: bool, *, bulk: bool) -> dict:
+    def _validate_ids(self, items: list[tuple[str, str]]) -> None:
         if not items or len({key for key, _ in items}) != len(items):
             raise HTTPException(422, "Select each plugin only once.")
         if self.raw != self._read() or any(key not in self.entries for key, _ in items):
             raise HTTPException(409, "The library changed. Rescan before editing.")
-        settings = parse_config(self.raw, self.path)
-        active, inactive = settings.instruments, settings.disabled_instruments
-        if allow and len(active) + len(items) > MAX_INSTRUMENTS:
-            raise HTTPException(
-                409, f"Only {MAX_INSTRUMENTS - len(active)} whitelist slots remain."
-            )
-
-        # Validate the entire selection before executing any native code.
+        reserved = {
+            (c.plugin.path, c.plugin.plugin_name, c.plugin.alias) for c in self._reserved.values()
+        }
         for key, alias in items:
-            plugin, stamp = self.entries[key]
-            if plugin.allowed == allow or (plugin.alias and alias != plugin.alias):
-                raise HTTPException(409, "The alias or its access has changed. Rescan first.")
-            if not allow:
-                inactive[alias] = active.pop(alias)
-                continue
-            if not stamp or plugin.fingerprint() != stamp:
-                raise HTTPException(409, "The plugin changed or is missing. Rescan first.")
-            if plugin.kind == "effect":
-                raise HTTPException(422, "Effects cannot receive MIDI routes.")
-            if alias in active or (not plugin.alias and alias in inactive):
-                raise HTTPException(409, f"Alias '{alias}' is already in use. Choose another.")
-            active[alias] = (
-                inactive.pop(alias)
-                if plugin.alias
-                else Instrument(vst3=str(plugin.path), plugin_name=plugin.plugin_name)
-            )
+            plugin, _ = self.entries[key]
+            if (
+                alias in self._reserved
+                or (plugin.path, plugin.plugin_name, plugin.alias) in reserved
+            ):
+                raise HTTPException(409, "This instrument or alias is already being checked.")
 
-        aliases = [alias for _, alias in items]
-        updated = _update_yaml(self.raw, aliases, allow, settings, self.path)
-        failures = {}
-        if allow:
-            for index, (key, alias) in enumerate(items, 1):
+    @staticmethod
+    def _add(settings: Settings, check: Check) -> None:
+        alias, plugin = check.alias, check.plugin
+        active, inactive = settings.instruments, settings.disabled_instruments
+        if alias in active or (not plugin.alias and alias in inactive):
+            raise HTTPException(409, f"Alias '{alias}' is already in use. Choose another.")
+        active[alias] = (
+            inactive.pop(alias)
+            if plugin.alias
+            else Instrument(vst3=str(plugin.path), plugin_name=plugin.plugin_name)
+        )
+
+    def enable_many(
+        self,
+        items: list[tuple[str, str]],
+        parallel_checks: int | None = None,
+        background: bool = False,
+    ) -> dict:
+        with self._lock:
+            self._validate_ids(items)
+            settings = parse_config(self.raw, self.path)
+            free = MAX_INSTRUMENTS - len(settings.instruments) - len(self._reserved)
+            if len(items) > free:
+                raise HTTPException(409, f"Only {free} whitelist slots remain.")
+            checks = []
+            for key, alias in items:
                 plugin, stamp = self.entries[key]
-                if bulk:
-                    self.checking = {"index": index, "total": len(items), "alias": alias}
-                    # Earlier checks may have taken minutes.
-                    if plugin.fingerprint() != stamp or self.raw != self._read():
-                        raise HTTPException(409, "Configuration or plugin changed. Rescan first.")
-                try:
-                    check_instrument(settings, alias)
-                except HTTPException as exc:
-                    if not bulk or exc.status_code != 422:
-                        raise
-                    failures[alias] = exc.detail
-                    spec = active.pop(alias)
-                    if plugin.alias:
-                        inactive[alias] = spec
-            if failures:
-                aliases = [alias for alias in aliases if alias not in failures]
-                if aliases:
-                    updated = _update_yaml(self.raw, aliases, allow, settings, self.path)
-        if aliases:
-            self._save(updated, [self.entries[key] for key, _ in items] if allow else [])
-        snapshot = self._snapshot()
-        if bulk:
-            snapshot.update(enabled=aliases, failed=failures)
-        return snapshot
+                if plugin.allowed or (plugin.alias and alias != plugin.alias):
+                    raise HTTPException(409, "The alias or its access has changed. Rescan first.")
+                if not stamp or plugin.fingerprint() != stamp:
+                    raise HTTPException(409, "The plugin changed or is missing. Rescan first.")
+                if plugin.kind == "effect":
+                    raise HTTPException(422, "Effects cannot receive MIDI routes.")
+                check = Check(key, alias, plugin, stamp)
+                self._add(settings, check)
+                checks.append(check)
+
+            # Validate the entire reviewed edit before any plugin code runs.
+            _update_yaml(self.raw, [c.alias for c in checks], True, settings, self.path)
+            if not self._reserved:
+                self._recent.clear()
+                self._finished = self._failed = 0
+                self._limit = check_limits()["auto"] if parallel_checks is None else parallel_checks
+            batch = Batch(checks, settings)
+            for check in checks:
+                self._reserved[check.alias] = check
+                self._waiting.append((batch, check))
+            self._dispatch()
+            if background:
+                return self._view()
+        return batch.result.result()
+
+    def _dispatch(self) -> None:
+        while self._waiting and self._running < self._limit:
+            batch, check = self._waiting.popleft()
+            self._running += 1
+            check.status = "checking"
+            self._pool.submit(self._probe, batch, check)
+
+    def _probe(self, batch: Batch, check: Check) -> None:
+        try:
+            with self._lock:
+                if batch.abort:
+                    raise batch.abort
+                if self.raw != self._read() or check.plugin.fingerprint() != check.stamp:
+                    raise HTTPException(409, "Configuration or plugin changed. Rescan first.")
+            check_instrument(batch.settings, check.alias)
+            failure = None
+        except HTTPException as exc:
+            failure = exc
+        except Exception:
+            logging.exception("Unexpected instrument check error")
+            failure = HTTPException(500, "Instrument check stopped. Check the host log.")
+
+        with self._lock:
+            self._running -= 1
+            check.status = "failed" if failure else "passed"
+            if failure:
+                check.error = failure.detail
+                if failure.status_code != 422:
+                    batch.abort = failure
+            if all(c.status in ("passed", "failed") for c in batch.checks):
+                self._finish(batch)
+            self._dispatch()
+
+    def _finish(self, batch: Batch) -> None:
+        # Other approvals and removals may have committed during native checks.
+        # Reapply this batch to the latest host-approved bytes, never an external edit.
+        enabled = [c.alias for c in batch.checks if c.status == "passed"]
+        failed = {c.alias: c.error for c in batch.checks if c.error}
+        try:
+            if batch.abort:
+                raise batch.abort
+            if enabled:
+                settings = parse_config(self.raw, self.path)
+                for check in batch.checks:
+                    if check.status == "passed":
+                        self._add(settings, check)
+                updated = _update_yaml(self.raw, enabled, True, settings, self.path)
+                self._save(updated, [(c.plugin, c.stamp) for c in batch.checks])
+        except HTTPException as exc:
+            batch.abort = exc
+        except Exception:
+            logging.exception("Cannot save instrument checks")
+            batch.abort = HTTPException(500, "Cannot update config.yaml. Check the host log.")
+
+        for check in batch.checks:
+            del self._reserved[check.alias]
+            if batch.abort:
+                check.status, check.error = "failed", batch.abort.detail
+            elif check.status == "passed":
+                check.status = "enabled"
+            self._recent.append(check)
+            self._finished += 1
+            self._failed += int(check.status == "failed")
+        if batch.abort:
+            batch.result.set_exception(batch.abort)
+        else:
+            batch.result.set_result({**self._view(), "enabled": enabled, "failed": failed})
 
     def _save(self, updated: bytes, checked: list[tuple[Plugin, str]]) -> None:
         with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
@@ -227,3 +425,5 @@ class Whitelist:
                     409, "Configuration or plugin changed during validation. Rescan first."
                 )
             temp.replace(self.path)
+            self.raw = updated
+            self._refresh(updated)

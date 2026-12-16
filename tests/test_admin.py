@@ -25,7 +25,7 @@ from admin import create_admin
 from models import read_config
 from tests.fixtures import melody, smf
 from vst_inventory import discover, standard_folders
-from whitelist import Whitelist
+from whitelist import Whitelist, available_cores
 
 ORIGIN = "http://127.0.0.1:8766"
 
@@ -65,10 +65,102 @@ class DashboardTest(unittest.TestCase):
         if expected == 200:
             return next(p for p in response.json()["plugins"] if p["alias"] == alias)
 
-    def enable(self, items, expected=200):
-        response = self.client.post("/api/whitelist/enable", json={"items": items})
+    def enable(self, items, expected=200, **options):
+        response = self.client.post("/api/whitelist/enable", json={"items": items, **options})
         self.assertEqual(response.status_code, expected, response.text)
         return response.json()
+
+    def test_parallel_check_limits(self):
+        for cores, automatic in [(1, 1), (2, 1), (8, 5), (12, 7), (16, 10), (128, 64)]:
+            with self.subTest(cores=cores), patch("whitelist.available_cores", return_value=cores):
+                scan = self.client.post("/api/scan", json={}).json()
+                self.assertEqual(
+                    scan["check_limits"], {"cores": cores, "auto": automatic, "max_manual": 8}
+                )
+        items = [{"id": scan["plugins"][0]["id"], "alias": "synth"}]
+        for invalid in (0, -1, 9, 1.5, True, "2", [], {}):
+            with self.subTest(invalid=invalid):
+                self.enable(items, 422, parallel_checks=invalid)
+        self.probe.assert_not_called()
+        self.assertFalse(self.cfg.exists())
+        self.assertEqual(self.enable(items, parallel_checks=8)["enabled"], ["synth"])
+
+    def test_cores_respect_process_affinity_and_fallback(self):
+        with patch("os.sched_getaffinity", create=True, return_value={1, 3, 4}):
+            self.assertEqual(available_cores(), 3)
+        with patch("os.sched_getaffinity", create=True, side_effect=OSError):
+            with patch("os.cpu_count", return_value=6):
+                self.assertEqual(available_cores(), 6)
+            with patch("os.cpu_count", return_value=None):
+                self.assertEqual(available_cores(), 1)
+
+    def wait_for_progress(self, completed, running, total, failed=0):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            progress = self.client.get("/api/whitelist/progress").json()["work"]
+            if progress["total"] == total and progress["completed"] == completed:
+                break
+            time.sleep(0.01)
+        self.assertEqual(
+            {k: progress[k] for k in ("total", "completed", "active", "failed")},
+            {"total": total, "completed": completed, "active": running, "failed": failed},
+        )
+
+    def test_parallel_checks_refill_and_save_in_selection_order(self):
+        aliases = ["bass", "keys", "synth", "violin"]
+        for alias in ("Bass", "Keys", "Violin"):
+            (self.folder / f"{alias}.vst3").touch()
+        items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
+        started = {alias: Event() for alias in aliases}
+        release = {alias: Event() for alias in aliases}
+
+        def check(settings, alias):
+            started[alias].set()
+            self.assertTrue(release[alias].wait(10))
+            self.assertEqual(list(settings.instruments), aliases)
+            if alias == "keys":
+                raise HTTPException(422, "Cannot load keys")
+
+        self.probe.side_effect = check
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            patch.object(self.library, "_save", wraps=self.library._save) as save,
+        ):
+            pending = pool.submit(self.enable, items, parallel_checks=2)
+            try:
+                for i, alias in enumerate(aliases[1:]):
+                    self.assertTrue(started[alias].wait(5))
+                    self.assertTrue(started["bass"].wait(5))
+                    self.wait_for_progress(i, ["bass", alias], 4, failed=min(i, 1))
+                    self.assertEqual(self.probe.call_count, i + 2)
+                    save.assert_not_called()
+                    release[alias].set()
+                self.wait_for_progress(3, ["bass"], 4, failed=1)
+                self.assertFalse(self.cfg.exists())
+            finally:
+                for event in release.values():
+                    event.set()
+            result = pending.result()
+            save.assert_called_once()
+        self.assertEqual(result["enabled"], ["bass", "synth", "violin"])
+        self.assertEqual(result["failed"], {"keys": "Cannot load keys"})
+        self.assertEqual(list(read_config(self.cfg).instruments), result["enabled"])
+        self.assertFalse(any(row["pending"] for row in self.library.progress()["work"]["items"]))
+
+    def test_automatic_limit_controls_real_overlap(self):
+        for name in ("Keys", "Bass", "Violin"):
+            (self.folder / f"{name}.vst3").touch()
+        items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
+        finish = Event()
+        self.probe.side_effect = lambda *_: finish.wait(10)
+        with patch("whitelist.available_cores", return_value=5), ThreadPoolExecutor() as pool:
+            pending = pool.submit(self.enable, items)
+            try:
+                self.wait_for_progress(0, ["bass", "keys", "synth"], 4)
+                self.assertEqual(self.client.post("/api/scan", json={}).status_code, 200)
+            finally:
+                finish.set()
+            self.assertEqual(len(pending.result()["enabled"]), 4)
 
     def test_bulk_enables_and_restores_with_one_write(self):
         (self.folder / "Piano.vst3").touch()
@@ -87,19 +179,11 @@ disabled_instruments:
         piano, synth = self.scan()
         self.edit(piano, "renamed", expected=409)
         items = [{"id": piano["id"], "alias": "keys"}, {"id": synth["id"], "alias": "synth"}]
-        steps = []
-        self.probe.side_effect = lambda *_: steps.append(self.library.checking)
         with patch.object(self.library, "_save", wraps=self.library._save) as save:
-            result = self.enable(items)
+            result = self.enable(items, parallel_checks=1)
         save.assert_called_once()
-        self.assertEqual(
-            steps,
-            [
-                {"index": 1, "total": 2, "alias": "keys"},
-                {"index": 2, "total": 2, "alias": "synth"},
-            ],
-        )
-        self.assertIsNone(self.client.get("/api/whitelist/progress").json())
+        self.assertEqual([call.args[1] for call in self.probe.call_args_list], ["keys", "synth"])
+        self.wait_for_progress(2, [], 2)
         self.assertEqual(result["enabled"], ["keys", "synth"])
         self.assertEqual(result["failed"], {})
         self.assertEqual(result["slots_remaining"], 62)
@@ -109,7 +193,7 @@ disabled_instruments:
         self.assertEqual(config.disabled_instruments, {})
         self.enable(items, 409)  # Scan IDs expire after a change.
 
-    def test_progress_remains_readable_while_other_edits_are_locked(self):
+    def test_progress_and_scan_remain_available_but_same_instrument_is_locked(self):
         (row,) = self.scan()
         started, finish = Event(), Event()
 
@@ -122,16 +206,108 @@ disabled_instruments:
             pending = pool.submit(self.enable, [{"id": row["id"], "alias": "synth"}])
             try:
                 self.assertTrue(started.wait(5))
-                self.assertEqual(
-                    self.client.get("/api/whitelist/progress").json(),
-                    {"index": 1, "total": 1, "alias": "synth"},
-                )
-                self.assertEqual(self.client.post("/api/scan", json={}).status_code, 409)
+                self.wait_for_progress(0, ["synth"], 1)
+                self.assertEqual(self.client.post("/api/scan", json={}).status_code, 200)
                 self.edit(row, "other", expected=409)
                 self.assertFalse(self.cfg.exists())
             finally:
                 finish.set()
             self.assertEqual(pending.result()["enabled"], ["synth"])
+
+    def test_background_reservations_rescan_and_concurrent_commits(self):
+        self.cfg.write_text("instruments: {old: {vst3: Old.vst3}}\n", encoding="utf-8")
+        (self.folder / "Keys.vst3").touch()
+        keys, old, synth = self.scan()
+        finish = Event()
+
+        def check(_, alias):
+            if alias == "keys":
+                self.assertTrue(finish.wait(10))
+
+        self.probe.side_effect = check
+        first = [{"id": keys["id"], "alias": "keys"}]
+        result = self.enable(first, parallel_checks=2, background=True)
+        try:
+            self.assertEqual(result["slots_remaining"], 62)
+            progress = self.client.get(
+                "/api/whitelist/progress", headers={"X-Catalog-Revision": str(result["revision"])}
+            ).json()
+            self.assertNotIn("plugins", progress)
+            self.assertEqual(progress["work"]["active"], ["keys"])
+            self.assertEqual(self.scan()[0]["id"], keys["id"])
+            self.enable(first, 409, background=True)
+            self.edit(keys, "renamed", expected=409)
+            self.edit(synth, "keys", expected=409)
+            self.edit(old, "old", False)
+            self.edit(synth, "synth")
+            self.wait_for_progress(1, ["keys"], 2)
+            self.assertEqual(list(read_config(self.cfg).instruments), ["synth"])
+        finally:
+            finish.set()
+        self.wait_for_progress(2, [], 2)
+        saved = read_config(self.cfg)
+        self.assertEqual(list(saved.instruments), ["synth", "keys"])
+        self.assertIn("old", saved.disabled_instruments)
+        self.assertEqual(self.probe.call_count, 2)
+
+    def test_live_limit_is_shared_and_lowering_it_does_not_interrupt_running_checks(self):
+        for name in ("Bass", "Keys", "Piano"):
+            (self.folder / f"{name}.vst3").touch()
+        items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
+        release = {i["alias"]: Event() for i in items}
+        self.probe.side_effect = lambda _, alias: release[alias].wait(10)
+        route = "/api/whitelist/parallel"
+        for payload in (
+            {},
+            {"parallel_checks": 0},
+            {"parallel_checks": 9},
+            {"parallel_checks": True},
+        ):
+            self.assertEqual(self.client.post(route, json=payload).status_code, 422)
+        try:
+            self.enable(items[:2], parallel_checks=1, background=True)
+            self.enable(items[2:], background=True)
+            self.wait_for_progress(0, ["bass"], 4)
+            self.assertEqual(self.client.post(route, json={"parallel_checks": 2}).status_code, 200)
+            self.wait_for_progress(0, ["bass", "keys"], 4)
+            self.assertEqual(self.client.post(route, json={"parallel_checks": 1}).status_code, 200)
+            release["keys"].set()
+            self.wait_for_progress(1, ["bass"], 4)
+            release["bass"].set()
+            self.wait_for_progress(2, ["piano"], 4)
+            with patch("whitelist.available_cores", return_value=4):
+                self.client.post(route, json={"parallel_checks": None})
+            self.wait_for_progress(2, ["piano", "synth"], 4)
+        finally:
+            for event in release.values():
+                event.set()
+        self.wait_for_progress(4, [], 4)
+        self.assertEqual(
+            list(read_config(self.cfg).instruments), ["bass", "keys", "piano", "synth"]
+        )
+
+    def test_external_change_cancels_pending_approval_without_overwriting_config(self):
+        (self.folder / "Keys.vst3").touch()
+        items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
+        started, finish = Event(), Event()
+
+        def check(*_):
+            started.set()
+            self.assertTrue(finish.wait(10))
+
+        self.probe.side_effect = check
+        self.enable(items, parallel_checks=1, background=True)
+        try:
+            self.assertTrue(started.wait(5))
+            self.cfg.write_bytes(b"instruments: {}\n# external change\n")
+            self.assertEqual(self.client.post("/api/scan", json={}).status_code, 409)
+        finally:
+            finish.set()
+        self.wait_for_progress(2, [], 2, failed=2)
+        self.probe.assert_called_once()
+        self.assertIn(b"# external change", self.cfg.read_bytes())
+        self.assertIn("Rescan", self.library.progress()["work"]["items"][0]["error"])
+        self.scan()
 
     def test_bulk_checks_every_selection_before_loading(self):
         (self.folder / "Piano.vst3").touch()
@@ -200,7 +376,12 @@ disabled_instruments:
         self.assertFalse(result["enabled"])
         self.assertEqual(len(result["failed"]), 2)
         self.assertEqual(self.cfg.read_bytes(), original)
-        self.probe.side_effect = [failed, None]
+
+        def fail_keys(_, alias):
+            if alias == "keys":
+                raise failed
+
+        self.probe.side_effect = fail_keys
         result = self.enable(selections())
         self.assertEqual(result["enabled"], ["synth"])
         self.assertEqual(result["failed"], {"keys": "Cannot load instrument"})
@@ -213,10 +394,10 @@ disabled_instruments:
         piano.touch()
         items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
         self.probe.side_effect = lambda *_: self.module.write_bytes(b"changed")
-        self.enable(items, 409)
+        self.enable(items, 409, parallel_checks=1)
         self.probe.assert_called_once()
         self.assertFalse(self.cfg.exists())
-        self.assertIsNone(self.library.checking)
+        self.assertFalse(any(row["pending"] for row in self.library.progress()["work"]["items"]))
         items = [{"id": p["id"], "alias": p["name"].lower()} for p in self.scan()]
 
         def change_first(_, alias):
@@ -452,7 +633,9 @@ class NativeAccessTest(unittest.TestCase):
         self.assertIs(worker, server.app.state.worker)
         # Enable two classes from the same bundle in one live update.
         rows = {p["name"]: p["id"] for p in library.scan(False)["plugins"]}
-        result = library.enable_many([(rows["mda Piano"], "piano"), (rows["mda DX10"], "synth")])
+        result = library.enable_many(
+            [(rows["mda Piano"], "piano"), (rows["mda DX10"], "synth")], parallel_checks=2
+        )
         self.assertEqual(result["enabled"], ["piano", "synth"])
         self.assertEqual(agent.get("/health").json()["loaded_instruments"], ["piano", "synth"])
         self.assertIs(worker, server.app.state.worker)
