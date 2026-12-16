@@ -69,7 +69,7 @@
           </div>
         </div>
         <div class="scroll">
-          <table>
+          <table aria-label="Plugin list" aria-describedby="selectionHelp">
             <thead><tr><th>
               <div class="identity">
                 <label class="pick"><input type="checkbox" id="checkAll" aria-label="Select available plugins in these results" disabled></label>
@@ -85,7 +85,9 @@
             <button id="clear">Clear filters</button>
           </div>
         </div>
-        <footer><span id="count"></span><span id="scanTime"></span><span id="slotCount" aria-live="polite" hidden></span></footer>
+        <footer><span id="count"></span>
+          <span id="selectionHelp"><kbd>Shift</kbd> range <kbd>Ctrl</kbd> toggle <span>Drag to select</span></span>
+          <span id="scanTime"></span><span id="slotCount" aria-live="polite" hidden></span></footer>
       </section>
       <aside class="panel" aria-label="Plugin details">
         <div class="detail-heading"><h2>Plugin details</h2><span class="format">VST3</span></div>
@@ -119,6 +121,14 @@
       </aside>
     </div>
   </main>
+  <div id="rowMenu" popover="auto" role="menu" aria-label="Plugin actions">
+    <button role="menuitem" id="menuReview" data-action="#review"><svg><use href="#plus"/></svg><span></span></button>
+    <button role="menuitem" id="menuRemove" data-action="#edit"><svg><use href="#minus"/></svg>Remove from whitelist…</button>
+    <button role="menuitem" data-action="#copyPath"><svg><use href="#copy"/></svg>Copy installation path</button>
+    <hr>
+    <button role="menuitem" id="menuSelectAll">Select all available<kbd>Ctrl+A</kbd></button>
+    <button role="menuitem" id="menuClear" data-action="#clearSelection">Clear selection<kbd>Esc</kbd></button>
+  </div>
   <dialog id="locations" aria-labelledby="locationsTitle">
     <div class="line"><h2 id="locationsTitle">Scan folders</h2><button aria-label="Close" data-close><svg><use href="#close"/></svg></button></div>
     <p>Current scan locations</p>

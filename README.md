@@ -12,10 +12,25 @@ Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell.
 
 1. Search by plugin, vendor or alias. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
 2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Effects are view-only. Files without recognized metadata appear as **Unverified**. Legacy VST2 DLLs are outside this host's scope.
-3. To enable several instruments, check individual rows or use the header checkbox to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Checks run one at a time. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
+3. To enable several instruments, select rows using the shortcuts below or use the header checkbox to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Checks run one at a time. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
 4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
 
 The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
+
+#### Selecting plugins
+
+| Gesture in the list | Action |
+| --- | --- |
+| Click an available row | Select only that plugin and show its details |
+| Ctrl+click or click a checkbox | Toggle one plugin while keeping the other selections |
+| Shift+click | Select the range from the previous anchor to the clicked row, in either direction |
+| Ctrl+Shift+click | Add a range to your selection |
+| Drag across rows | Select a range. Hold Ctrl to add it. Hold near the top or bottom to scroll |
+| Right-click | Review the selection, copy the installation path or access other actions |
+| Ctrl+A | Select all available results in the current view |
+| Esc or click empty list space | Clear the selection |
+
+Use Command in place of Ctrl on macOS. Up and Down move through the list. Hold Shift to extend the range. Filtering keeps your selections but resets the range start if it disappears. Missing files, effects and whitelisted instruments are skipped. Selection alone never loads plugins or changes the whitelist.
 
 ### Patches and manual configuration
 
@@ -111,5 +126,12 @@ uv run --locked python -m unittest discover -s tests -v
 ```
 
 The default sync includes the `dev` group. Set `MDA_VST3` to the built Steinberg `mda-vst3.vst3` bundle to run the native tests. Windows CI builds the bundle in the runner workspace.
+
+Run the optional browser tests against a synthetic plugin catalog with the following commands. If Chromium is already installed, set `CHROMIUM` to its executable path and skip the install command.
+
+```powershell
+uv run --locked --with playwright==1.62.0 playwright install chromium --only-shell
+uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection -v
+```
 
 Manage dependencies in `pyproject.toml` with `uv add` or `uv add --dev`. Commit `uv.lock` with any dependency changes. Regenerate the compatibility export with `uv export --locked --no-dev --no-emit-project --no-annotate --output-file requirements.txt`. CI checks that the export matches the lockfile.
