@@ -11,7 +11,7 @@ test("distinct instruments have stroked icons and display-only descriptions", ()
   const icons = new Set();
   for (const name of names) {
     const info = pluginInfo(name);
-    assert.deepEqual(Object.keys(info).sort(), ["category", "description", "icon", "kind"]);
+    assert.deepEqual(Object.keys(info).sort(), ["category", "description", "developer", "icon", "kind"]);
     assert.equal(info.kind, "instrument");
     assert.ok(info.category && info.description);
     assert.match(info.icon, /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9., +\-]+$/);
@@ -45,4 +45,14 @@ test("unrecognized and partial names fall back to scan metadata", () => {
     "SWAM", "TR5", "RX 9", "RX 9 Repair Assistant", "Ozone 9 Impact", "Unknown.vst3"]) {
     assert.equal(pluginInfo(name), null);
   }
+});
+
+test("developer hints follow product families and exact catalog matches", () => {
+  for (const [name, developer] of [
+    ["Pianoteq 8", "Modartt"], ["SWAM Cello 3", "Audio Modeling"],
+    ["FabFilter One", "FabFilter"], ["FabFilter Pro-Q 3", "FabFilter"],
+    ["TR5 CSR Hall", "IK Multimedia"], ["RX 10 De-click", "iZotope"],
+    ["Youlean Loudness Meter 2", "Youlean"], ["Komplete Kontrol", "Native Instruments"],
+  ]) assert.equal(pluginInfo(name).developer, developer);
+  assert.equal(pluginInfo("FabFilter Unrelated"), null);
 });

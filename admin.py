@@ -27,8 +27,15 @@ class Scan(StrictModel):
     full: bool = False
 
 
-class Selection(StrictModel):
+class PluginID(StrictModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{24}$")
+
+
+class OpenEditor(PluginID):
+    member: int | None = Field(default=None, ge=0)
+
+
+class Selection(PluginID):
     alias: Alias
 
 
@@ -113,6 +120,11 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
         options = await payload(request, Scan)
         return await run(library.scan, options.full)
 
+    @app.post("/api/editor")
+    async def editor(request: Request):
+        target = await payload(request, OpenEditor)
+        return await run(library.open_editor, target.id, target.member)
+
     @app.post("/api/whitelist")
     async def change(request: Request):
         edit = await payload(request, Change)
@@ -144,6 +156,10 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
     @app.get("/admin.js")
     def js():
         return FileResponse(UI / "admin.js", media_type="text/javascript")
+
+    @app.get("/plugin_filters.js")
+    def filters():
+        return FileResponse(UI / "plugin_filters.js", media_type="text/javascript")
 
     @app.get("/plugin_catalog.js")
     def catalog():

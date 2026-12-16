@@ -99,24 +99,72 @@ def _label(value: object) -> str:
     )
 
 
-def _kind(tags: object) -> str:
-    # Module info usually lists tags. Some vendors keep the factory's pipe-separated form.
-    if isinstance(tags, str):
-        tags = [tags]
-    if not isinstance(tags, list):
-        return "unknown"
-    categories = {
-        tag.strip().casefold()
-        for group in tags
-        if isinstance(group, str)
-        for tag in group.split("|")
-    }
-    if "instrument" in categories:
+def _tags(tags: object) -> tuple[str, ...]:
+    # Both the factory and some manifests use pipe-delimited subcategories.
+    groups = tags if isinstance(tags, (tuple, list)) else [tags]
+    unique = {}
+    for group in groups:
+        if isinstance(group, str):
+            for part in group.split("|"):
+                if tag := _label(part):
+                    unique.setdefault(tag.casefold(), tag)
+                    if len(unique) == 64:
+                        return tuple(unique.values())
+    return tuple(unique.values())
+
+
+def _kind(tags: tuple[str, ...]) -> str:
+    roles = {tag.casefold() for tag in tags}
+    if "instrument" in roles:
         return "instrument"
-    return "effect" if "fx" in categories else "unknown"
+    return "effect" if "fx" in roles else "unknown"
 
 
-def _parse_classes(data: bytes) -> dict[str, tuple[str, str, str]]:
+def categories(tags: object) -> tuple[str, ...]:
+    return tuple(t for t in _tags(tags) if t.casefold() not in {"instrument", "fx", "effect"})
+
+
+def native_metadata(plugin) -> dict:
+    """Read optional fields only from an instance already loaded in a native worker."""
+
+    def field(key: str):
+        try:
+            return getattr(plugin, key, None)
+        except Exception:
+            return None
+
+    return {
+        "vendor": _label(field("manufacturer_name")),
+        "version": _label(field("version")),
+        "categories": categories(field("category")),
+        "name": _label(field("name")),
+        "description": _label(field("descriptive_name")),
+        "kind": "instrument"
+        if field("is_instrument")
+        else "effect"
+        if field("is_effect")
+        else "unknown",
+    }
+
+
+def clean_metadata(data: object) -> dict:
+    """Bound native worker output and keep it separate from scan and access fields."""
+    if not isinstance(data, dict):
+        return {}
+    fields = {key: _label(data.get(key)) for key in ("vendor", "version", "name", "description")}
+    if fields["description"].casefold() == fields["name"].casefold():
+        fields["description"] = ""
+    return {
+        **fields,
+        "kind": data["kind"] if data.get("kind") in ("instrument", "effect") else "unknown",
+        "categories": categories(data.get("categories")),
+    }
+
+
+type ClassInfo = tuple[str, str, str, tuple[str, ...]]
+
+
+def _parse_classes(data: bytes) -> dict[str, ClassInfo]:
     # Most manifests are plain JSON. VST3 also permits JSON5 comments,
     # trailing commas and single-quoted strings.
     text = data.decode("utf-8-sig")
@@ -134,10 +182,12 @@ def _parse_classes(data: bytes) -> dict[str, tuple[str, str, str]]:
         name = _label(item.get("Name"))
         if not name or item.get("Category") != "Audio Module Class":
             continue
+        tags = _tags(item.get("Sub Categories"))
         classes[name] = (
-            _kind(item.get("Sub Categories")),
+            _kind(tags),
             _label(item.get("Vendor")) or vendor,
             _label(item.get("Version")) or version,
+            categories(tags),
         )
     return classes
 
@@ -145,7 +195,7 @@ def _parse_classes(data: bytes) -> dict[str, tuple[str, str, str]]:
 _cached_classes = lru_cache(maxsize=512)(_parse_classes)
 
 
-def _classes(path: Path) -> dict[str, tuple[str, str, str]]:
+def _classes(path: Path) -> dict[str, ClassInfo]:
     """Read the optional Steinberg manifest. Older binaries may have no metadata."""
     if not path.is_dir():
         return {}
@@ -176,6 +226,7 @@ class Plugin:
     kind: str = "unknown"
     vendor: str = ""
     version: str = ""
+    categories: tuple[str, ...] = ()
     alias: str | None = None
     allowed: bool = False
 
@@ -213,7 +264,7 @@ def inventory(paths: set[Path], settings: Settings) -> list[Plugin]:
         aliases = configured.get(path, [])
         for alias, selected, allowed in aliases:
             name = selected or (next(iter(classes)) if len(classes) == 1 else path.stem)
-            attrs = classes.get(name, ("unknown", "", ""))
+            attrs = classes.get(name, ("unknown", "", "", ()))
             rows.append(Plugin(path, name, selected, *attrs, alias, allowed))
         if path not in paths:
             continue

@@ -17,7 +17,7 @@ class WorkerUnavailable(Exception):
     pass
 
 
-def _serve(pipe: Connection, settings: Settings) -> None:
+def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> None:
     os.environ.pop("DAW_API_TOKEN", None)
     from audio_engine import AudioEngine, InstrumentUnavailable
 
@@ -25,7 +25,12 @@ def _serve(pipe: Connection, settings: Settings) -> None:
         pipe.send_bytes(json.dumps([status, data], allow_nan=False).encode())
 
     engine = AudioEngine(settings)
-    reply(200, engine.catalog())
+    catalog = engine.catalog()
+    if inspect_alias and inspect_alias in engine.slots:
+        from vst_inventory import native_metadata
+
+        catalog[inspect_alias]["metadata"] = native_metadata(engine.slots[inspect_alias].plugin)
+    reply(200, catalog)
     while True:
         try:
             # Only the host sends Python objects on this private pipe.
@@ -54,12 +59,14 @@ def _serve(pipe: Connection, settings: Settings) -> None:
 class RenderWorker:
     """Only one job can own the pipe, even if its HTTP client disconnects."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, inspect_alias: str | None = None):
         self.settings = settings
         self._lock = Lock()
         context = multiprocessing.get_context("spawn")
         self._pipe, child = context.Pipe()
-        self._process = context.Process(target=_serve, args=(child, settings), daemon=True)
+        self._process = context.Process(
+            target=_serve, args=(child, settings, inspect_alias), daemon=True
+        )
         self._process.start()
         child.close()
         try:
