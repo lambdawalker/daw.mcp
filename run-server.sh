@@ -7,7 +7,7 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 if [ ! -f config.yaml ]; then
-    echo "Copy config.example.yaml to config.yaml and configure your instruments first." >&2
+    echo "Run run-admin.sh to whitelist an instrument or configure config.yaml manually." >&2
     exit 1
 fi
 if [ -z "${DAW_API_TOKEN:-}" ]; then

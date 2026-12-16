@@ -12,6 +12,7 @@ dependencies = [
     "pydantic==2.13.4",
     "python-multipart==0.0.32",
     "PyYAML==6.0.3",
+    "ruamel-yaml==0.19.1",
     "starlette==1.6.0",
     "uvicorn==0.52.1",
 ]

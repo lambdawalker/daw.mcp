@@ -32,6 +32,10 @@ def _serve(pipe: Connection, settings: Settings) -> None:
             request = pipe.recv()
         except (EOFError, OSError):
             return
+        if isinstance(request, Settings):
+            engine.configure(request)
+            reply(200, engine.catalog())
+            continue
         try:
             wav, metrics = engine.render(*request)
         except InvalidRender as exc:
@@ -77,6 +81,17 @@ class RenderWorker:
             raise TimeoutError("Native worker timed out")
         # Never unpickle a response from the native process.
         return json.loads(self._pipe.recv_bytes(maxlength=16 * 1024 * 1024))
+
+    def configure(self, settings: Settings) -> None:
+        """Apply a host-approved configuration on the native process's main thread."""
+        with self._lock:
+            try:
+                self._pipe.send(settings)
+                _, self.catalog = self._receive()
+                self.settings = settings
+            except (EOFError, OSError, ValueError) as exc:
+                self.close()
+                raise WorkerUnavailable from exc
 
     def render(self, data: bytes, options: RenderOptions) -> tuple[bytes, dict]:
         with self._lock:

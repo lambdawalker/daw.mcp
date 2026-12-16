@@ -8,7 +8,7 @@ if errorlevel 1 (
     goto :failed
 )
 if not exist "config.yaml" (
-    echo Copy config.example.yaml to config.yaml and configure your instruments first. 1>&2
+    echo Run run-admin.bat to whitelist an instrument or configure config.yaml manually. 1>&2
     goto :failed
 )
 if not defined DAW_API_TOKEN (

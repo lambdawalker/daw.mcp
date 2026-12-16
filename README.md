@@ -4,18 +4,27 @@ Render MIDI on a Windows host from an isolated VM or container. FastAPI accepts 
 
 ## Windows host
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on x64 Windows and use trusted stereo x64 VST3 instruments. Run these PowerShell commands in the checkout. The project pins Python 3.12 in `.python-version`. The sync creates `.venv` and installs the locked runtime dependencies.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on x64 Windows. The launchers use the pinned Python 3.12 environment and install locked dependencies on first run.
 
-```powershell
-uv sync --locked --no-dev
-if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
-```
+### Local admin dashboard
 
-Edit `config.yaml` before starting. Remove unused aliases and set exact local `vst3` paths. Use `plugin_name` to select one instrument inside a bundle. For Windows bundles the host resolves the matching x64 module inside the configured directory. Relative paths resolve beside the config file.
+Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell. This opens **Plugin library** in your browser. You can set up the whitelist before starting the renderer. The first approved instrument creates `config.yaml`.
+
+1. Search by plugin, vendor or alias. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
+2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A failed check leaves the whitelist unchanged. Effects are view-only. Files without recognized metadata appear as **Unverified**. Legacy VST2 DLLs are outside this host's scope.
+3. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
+
+The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
+
+### Patches and manual configuration
+
+For manual setup, copy `config.example.yaml` to `config.yaml` if it does not exist. Remove unused aliases and set exact local `vst3` paths. Use `plugin_name` to select one instrument inside a bundle. For Windows bundles the host resolves the matching x64 module inside the configured directory. Relative paths resolve beside the config file.
 
 - For GUI samplers, set `state: 'patches\piano.vststate'` and run `uv run --locked --no-dev save_patch.py piano` on the interactive desktop. Choose the sound, wait for samples to load, then close the editor. Use `--overwrite` to edit an existing capture.
 - Alternatively, use `preset` for a local `.vstpreset` or omit both for the factory sound. Optional `defaults` override patch parameters. Use `expose` to allow only selected parameter names, or `[]` to disable tweaks. Omission exposes usable controls.
 - Keep the config, patches and plugin directories inaccessible to the VM. Use a dedicated non-admin Windows account. For JSON saves, grant it write access to `C:\MIDIAirlock\renders`. Keep that directory local and private.
+
+### Start the renderer
 
 ```powershell
 $env:DAW_API_TOKEN = uv run --locked --no-dev python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -29,9 +38,9 @@ export DAW_API_TOKEN="$(uv run --locked --no-dev python -c 'import secrets; prin
 ./run-server.sh
 ```
 
-Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8766`. If you already have `DAW_API_TOKEN` set, skip token generation. Stop the server with Ctrl+C.
+Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8770`. If you already have `DAW_API_TOKEN` set, skip token generation. Stop the server with Ctrl+C.
 
-All endpoints require `Authorization: Bearer <token>`. Provision the same token securely in the agent's environment. The example generates a new token each run. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
+All render API endpoints require `Authorization: Bearer <token>`. Provision the same token securely in the agent's environment. The example generates a new token each run. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
 
 ## Agent example
 
@@ -89,7 +98,7 @@ The defaults accept type 0/1 PPQN MIDI up to 1 MiB, 256 tracks, 60,000 events an
 
 One spawned worker loads and warms the instruments at startup. It resets plugins and FX, restores saved state and renders on its main thread. [Pedalboard can internally recreate a native instrument](https://github.com/spotify/pedalboard/blob/v0.9.26/pedalboard/ExternalPlugin.h#L1094-L1106) during `reset()`, so sample reload cost depends on the plugin. The process isolates crashes but has the Windows account's privileges. Trust only locally vetted plugins and patches.
 
-Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), restart the service. Restart after changing patches or config.
+Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), restart the service. Restart after replacing a patch or plugin file at the same path. If the config is missing or invalid, the render API returns `503` until it is corrected.
 
 ## Development
 

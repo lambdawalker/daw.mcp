@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Plugin library · daw.mcp</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-13v16m4-11v6"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 18V6q0-2 2-2h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M21 4v6h-6M3 20v-6h6M21 10A9 9 0 0 0 4 8m-1 6a9 9 0 0 0 17 2"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="instrument" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16m6-16v16"/><path d="M9 6v6m6-6v6" stroke-width="3.6"/></symbol>
+    <symbol id="effect" viewBox="0 0 24 24"><path d="M5 3v5m0 4v9m7-18v12m0 4v2m7-18v3m0 4v11"/><circle cx="5" cy="10" r="2"/><circle cx="12" cy="17" r="2"/><circle cx="19" cy="8" r="2"/></symbol>
+    <symbol id="unknown" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zm0 10 9-5m-9 5L3 7m9 5v10"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H4q-1 0-1-1V4q0-1 1-1h11q1 0 1 1v1"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap brand">
+      <svg class="logo" aria-hidden="true"><use href="#wave"/></svg>
+      <strong>daw.mcp</strong>
+      <span class="section">Host admin</span>
+      <span id="audio"></span>
+      <span class="local"><svg><use href="#shield"/></svg>Local only</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="title">
+      <div>
+        <h1>Plugin library</h1>
+        <p>Choose which VST3 instruments the render API can use.</p>
+      </div>
+      <div class="actions">
+        <button id="folders"><svg><use href="#folder"/></svg>Scan folders</button>
+        <button class="primary" id="rescan"><svg><use href="#refresh"/></svg>Rescan</button>
+      </div>
+    </div>
+    <div id="message" role="status" hidden></div>
+    <div class="workspace">
+      <section class="library panel" aria-label="Plugin library">
+        <nav aria-label="Access filters">
+          <button data-filter="all" aria-pressed="true">All plugins <span>0</span></button>
+          <button data-filter="allowed">Whitelisted <span>0</span></button>
+          <button data-filter="available">Available <span>0</span></button>
+          <button data-filter="missing">Missing <span>0</span></button>
+        </nav>
+        <div class="filters">
+          <label class="search"><svg><use href="#search"/></svg>
+            <input type="search" id="query" aria-label="Search plugins" placeholder="Search plugins, vendors or aliases" autocomplete="off">
+          </label>
+          <select aria-label="Plugin type" id="kind">
+            <option value="">All types</option>
+            <option value="instrument">Instruments</option>
+            <option value="effect">Effects</option>
+            <option value="unknown">Unverified</option>
+          </select>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Plugin</th><th>Type</th><th>Alias</th><th>Access</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div id="empty" class="empty" hidden>
+            <svg><use href="#search"/></svg>
+            <h2>No matching plugins</h2>
+            <p></p>
+            <button id="clear">Clear filters</button>
+          </div>
+        </div>
+        <footer><span id="count"></span><span id="scanTime"></span></footer>
+      </section>
+      <aside class="panel" aria-label="Plugin details">
+        <div class="detail-heading"><h2>Plugin details</h2><span class="format">VST3</span></div>
+        <div class="empty" id="unselected">
+          <svg><use href="#instrument"/></svg>
+          <p>Select a plugin to manage its access.</p>
+        </div>
+        <div id="details" hidden>
+          <div class="hero">
+            <svg id="trace" viewBox="0 0 360 76" preserveAspectRatio="none" aria-hidden="true"></svg>
+            <h3 id="name"></h3>
+            <p id="vendor"></p>
+          </div>
+          <div class="body">
+            <div class="line"><span>Type</span><span id="type"></span></div>
+            <div class="line"><span>Access</span><span id="status"></span></div>
+            <div id="aliasBox">
+              <label for="alias">Instrument alias</label>
+              <input type="text" id="alias" maxlength="48" spellcheck="false" autocomplete="off" aria-describedby="hint">
+            </div>
+            <p id="hint"></p>
+            <button class="primary" id="edit"></button>
+            <div class="path">
+              <div class="line">Installation path
+                <button id="copyPath" aria-label="Copy installation path" title="Copy path"><svg><use href="#copy"/></svg></button>
+              </div>
+              <code id="path"></code>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <dialog id="locations" aria-labelledby="locationsTitle">
+    <div class="line"><h2 id="locationsTitle">Scan folders</h2><button aria-label="Close" data-close><svg><use href="#close"/></svg></button></div>
+    <p>Current scan locations</p>
+    <ul id="roots"></ul>
+    <p id="skipped"></p>
+    <p>For extra folders, set <code>DAW_VST3_DIRS</code> on the host and restart the dashboard.</p>
+    <p id="driveHelp">A full scan checks all local fixed drives. This may take several minutes.</p>
+    <div class="actions">
+      <button id="standard">Scan plugin folders</button>
+      <button class="primary" id="full">Scan all drives</button>
+    </div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2>
+    <p id="question"></p>
+    <code id="confirmPath"></code>
+    <p id="consequence"></p>
+    <div class="actions">
+      <button data-close autofocus>Cancel</button>
+      <button id="apply"></button>
+    </div>
+  </dialog>
+  <dialog id="busy" aria-labelledby="progress">
+    <svg><use href="#refresh"/></svg><h2 id="progress">Scanning plugins…</h2>
+  </dialog>
+</body>
+</html>

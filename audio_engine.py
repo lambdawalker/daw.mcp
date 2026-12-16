@@ -127,7 +127,20 @@ class AudioEngine:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.slots: dict[str, Slot] = {}
+        self.configure(settings)
+
+    def configure(self, settings: Settings) -> None:
+        # Only a host configuration change can enter this method. Unrelated
+        # aliases keep their native processors and preloaded samples.
+        for alias in list(self.slots):
+            if self.settings.sample_rate != settings.sample_rate or self.settings.instruments[
+                alias
+            ] != settings.instruments.get(alias):
+                del self.slots[alias]
+        self.settings = settings
         for alias, spec in settings.instruments.items():
+            if alias in self.slots:
+                continue
             try:
                 self.slots[alias] = Slot.load(spec, settings.sample_rate)
             except Exception:
