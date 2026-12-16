@@ -14,6 +14,7 @@ history.replaceState(null, "", location.pathname);
 if (secret) sessionStorage.setItem("admin", secret);
 
 let plugins = [];
+let displayed = [];
 let current;
 let filter = "all";
 let full = false;
@@ -133,7 +134,7 @@ function select(p, scroll = false) {
   $("#edit").replaceChildren(icon(p.allowed ? "minus" : "plus"), p.allowed ? "Remove from whitelist" : "Add to whitelist");
   $("#edit").hidden = !p.allowed && p.kind === "effect";
   validate();
-  if (scroll && matchMedia("(max-width: 920px)").matches) $("aside").scrollIntoView();
+  if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $("aside").scrollIntoView();
 }
 
 function pluginRow(p) {
@@ -151,10 +152,9 @@ function pluginRow(p) {
     const box = node("input");
     box.type = "checkbox";
     box.setAttribute("aria-label", "Select " + p.name);
-    pickBox.onclick = event => event.stopPropagation();
-    box.onchange = () => {
-      pick(p, box.checked);
-      syncSelection();
+    pickBox.onclick = event => {
+      event.stopPropagation();
+      if (event.target === box) choose(p, event, true);
     };
     pickBox.append(box);
   }
@@ -166,7 +166,10 @@ function pluginRow(p) {
     cell.append(value);
     row.append(cell);
   }
-  row.addEventListener("click", () => select(p, true));
+  row.addEventListener("click", event => {
+    name.focus({ preventScroll: true });
+    choose(p, event);
+  });
   return row;
 }
 
@@ -177,8 +180,11 @@ function render(preferred = current, resetScroll = true) {
   }
   const query = $("#query").value.trim().toLowerCase();
   const kind = $("#kind").value;
+  finishDrag();
+  dismissMenu();
   const results = plugins.filter(p => filters[filter](p) && (!kind || p.kind === kind)
     && [p.name, p.vendor, p.alias, p.path].some(s => s?.toLowerCase().includes(query)));
+  displayed = results;
   $("#rows").replaceChildren(...results.map(pluginRow));
   if (resetScroll) $(".scroll").scrollTop = 0;
   $("#empty").hidden = results.length > 0;
@@ -188,6 +194,7 @@ function render(preferred = current, resetScroll = true) {
   $("#count").textContent = results.length + " of " + plugins.length + " plugins";
   select(results.includes(preferred) ? preferred : results[0]);
   visible = results.filter(filters.available);
+  if (!visible.includes(anchor)) anchor = null;
   syncSelection();
 }
 
@@ -197,21 +204,58 @@ function resetFilters() {
   render();
 }
 
-// Keep the selection across searches, but never reuse IDs from an older scan.
+// The detail preview and range anchor are independent. Filtering can change
+// the preview without selecting anything or moving the start of a range.
 const chosen = new Set();
 let visible = [];
+let anchor = null;
 let slots = 0;
 const aliasFor = p => p.alias ?? p.draft ?? suggest(p.name);
+const additive = event => event.ctrlKey || event.metaKey;
 
-function pick(p, checked) {
-  if (!checked) chosen.delete(p);
-  else if (chosen.size < slots) {
-    if (!p.alias) p.draft ??= suggest(p.name);
+function applySelection(items) {
+  // Keep existing aliases stable, including when two plugins share a name.
+  const requested = [...new Set(items)];
+  const keep = new Set(requested.slice(0, slots));
+  for (const p of chosen) {
+    if (!keep.has(p)) chosen.delete(p);
+  }
+  for (const p of keep) {
+    if (chosen.has(p)) continue;
+    if (!p.alias && !p.edited) p.draft = suggest(p.name);
     chosen.add(p);
   }
+  syncSelection(requested.length > slots);
 }
 
-function syncSelection() {
+function range(from, to) {
+  const start = displayed.indexOf(from);
+  const end = displayed.indexOf(to);
+  const span = displayed.slice(Math.min(start, end), Math.max(start, end) + 1).filter(filters.available);
+  return start <= end ? span : span.reverse();
+}
+
+function choose(p, event, checkbox = false) {
+  if (filters.available(p) && slots) {
+    const add = additive(event);
+    if (event.shiftKey && anchor) {
+      applySelection([...(add ? chosen : []), ...range(anchor, p)]);
+    } else {
+      anchor = p;
+      if (checkbox || add) {
+        const next = new Set(chosen);
+        if (next.has(p)) next.delete(p);
+        else next.add(p);
+        applySelection(next);
+      } else {
+        applySelection([p]);
+      }
+    }
+  }
+  select(p, !checkbox && !event.shiftKey && !additive(event));
+}
+
+function syncSelection(limited = false) {
   const count = chosen.size;
   let checked = 0;
   for (const p of visible) {
@@ -230,21 +274,161 @@ function syncSelection() {
   $("#selectedCount").textContent = count;
   $("#slotCount").hidden = !count && slots > 0;
   $("#scanTime").hidden = !$("#slotCount").hidden;
-  $("#slotCount").textContent = slots ? count + " of " + slots + " free slots selected" : "Whitelist full";
+  $("#slotCount").classList.toggle("limited", limited);
+  $("#slotCount").textContent = limited ? "Selection limited to " + slots + " free slots"
+    : slots ? count + " of " + slots + " free slots selected" : "Whitelist full";
   if (current && chosen.has(current)) $("#alias").value = aliasFor(current);
 }
 
+function clearSelection() {
+  anchor = null;
+  applySelection([]);
+}
+
+function selectVisible() {
+  anchor = visible[0] ?? null;
+  applySelection([...chosen, ...visible]);
+}
+
 $("#checkAll").onchange = () => {
-  const add = $("#checkAll").checked && chosen.size < slots;
-  if (add && visible.filter(p => !chosen.has(p)).length > slots - chosen.size)
-    message("Selected up to the whitelist limit. Review the selection before enabling.");
-  for (const p of visible) pick(p, add);
-  syncSelection();
+  if ($("#checkAll").checked && chosen.size < slots) return selectVisible();
+  anchor = null;
+  const shown = new Set(visible);
+  applySelection([...chosen].filter(p => !shown.has(p)));
 };
-$("#clearSelection").onclick = () => {
-  chosen.clear();
-  syncSelection();
-};
+$("#clearSelection").onclick = clearSelection;
+
+const scrollArea = $(".scroll");
+scrollArea.addEventListener("click", event => {
+  if (event.target === scrollArea) clearSelection();
+});
+scrollArea.addEventListener("keydown", event => {
+  if (additive(event) && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    selectVisible();
+  } else if (event.key === "Escape") {
+    clearSelection();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const row = event.target.closest("#rows tr");
+    if (!row) return;
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
+    if (!next) return;
+    next.querySelector("button").focus();
+    if (!additive(event) || event.shiftKey) choose(displayed[next.sectionRowIndex], event);
+  }
+});
+
+// Drag a contiguous range. Recompute from the initial selection on each move
+// so reversing direction removes the rows the pointer has just left.
+let drag = null;
+const rows = $("#rows");
+rows.addEventListener("pointerdown", event => {
+  if (event.button !== 0 || event.pointerType !== "mouse" || !slots || event.target.closest(".pick")) return;
+  const row = event.target.closest("tr");
+  const start = row && displayed[row.sectionRowIndex];
+  if (!start || !filters.available(start)) return;
+  drag = {
+    id: event.pointerId, origin: event.clientY,
+    from: event.shiftKey && anchor ? anchor : start,
+    base: additive(event) ? [...chosen] : [],
+  };
+});
+
+function dragFrame() {
+  drag.frame = null;
+  const rect = scrollArea.getBoundingClientRect();
+  const top = Math.max(0, rect.top + scrollArea.querySelector("thead").offsetHeight);
+  const bottom = Math.min(innerHeight, rect.bottom);
+  if (bottom <= top) return;
+  const y = Math.max(top + 1, Math.min(bottom - 1, rows.getBoundingClientRect().bottom - 1, drag.y));
+  const row = document.elementFromPoint(rect.left + rect.width / 2, y)?.closest("#rows tr");
+  const end = row && displayed[row.sectionRowIndex];
+  if (end && end !== drag.last) {
+    drag.last = end;
+    const span = range(drag.from, end);
+    applySelection([...drag.base, ...span]);
+    select(span.at(-1));
+  }
+  // Keep extending the range with the mouse held near a scrolling edge.
+  const before = scrollArea.scrollTop;
+  if (drag.y < top + 18) scrollArea.scrollTop -= 8;
+  if (drag.y > bottom - 18) scrollArea.scrollTop += 8;
+  if (scrollArea.scrollTop !== before) drag.frame = requestAnimationFrame(dragFrame);
+}
+
+window.addEventListener("pointermove", event => {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!(event.buttons & 1)) return finishDrag();
+  drag.y = event.clientY;
+  if (!drag.active) {
+    if (Math.abs(drag.origin - drag.y) < 6) return;
+    // Capture on the table body so releasing the drag cannot click a row.
+    rows.setPointerCapture(drag.id);
+    drag.active = true;
+    anchor = drag.from;
+    document.getElementById(anchor.id).querySelector("button").focus({ preventScroll: true });
+  }
+  if (!drag.frame) drag.frame = requestAnimationFrame(dragFrame);
+});
+
+function finishDrag(event) {
+  if (!drag) return;
+  cancelAnimationFrame(drag.frame);
+  if (drag.active && event?.type === "pointerup") {
+    drag.y = event.clientY;
+    dragFrame();
+    cancelAnimationFrame(drag.frame);
+  }
+  drag = null;
+}
+window.addEventListener("pointerup", finishDrag);
+window.addEventListener("pointercancel", finishDrag);
+window.addEventListener("blur", finishDrag);
+rows.addEventListener("lostpointercapture", finishDrag);
+
+const rowMenu = $("#rowMenu");
+rows.addEventListener("contextmenu", event => {
+  const row = event.target.closest("tr");
+  if (!row || !rowMenu.showPopover || event.shiftKey) return;
+  event.preventDefault();
+  const p = displayed[row.sectionRowIndex];
+  if (!chosen.has(p) && filters.available(p) && slots) {
+    anchor = p;
+    applySelection([p]);
+  }
+  select(p);
+  row.querySelector("button").focus({ preventScroll: true });
+  $("#menuReview").hidden = !chosen.has(p);
+  $("#menuReview span").textContent = "Review selected (" + chosen.size + ")…";
+  $("#menuRemove").hidden = !p.allowed;
+  $("#menuSelectAll").disabled = !visible.length || chosen.size >= slots;
+  $("#menuClear").disabled = !chosen.size;
+  rowMenu.showPopover();
+  rowMenu.style.left = Math.max(6, Math.min(event.clientX, innerWidth - rowMenu.offsetWidth - 6)) + "px";
+  rowMenu.style.top = Math.max(6, Math.min(event.clientY, innerHeight - rowMenu.offsetHeight - 6)) + "px";
+  rowMenu.querySelector("button:enabled:not([hidden])").focus({ preventScroll: true });
+});
+rowMenu.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  rowMenu.hidePopover();
+  if (button.id === "menuSelectAll") selectVisible();
+  else $(button.dataset.action).click();
+});
+rowMenu.addEventListener("keydown", event => {
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  event.preventDefault();
+  const actions = [...rowMenu.querySelectorAll("button:enabled:not([hidden])")];
+  const next = actions.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1);
+  actions[(next + actions.length) % actions.length].focus();
+});
+function dismissMenu() {
+  if (rowMenu.hidePopover && rowMenu.matches(":popover-open")) rowMenu.hidePopover();
+}
+scrollArea.addEventListener("scroll", dismissMenu);
+window.addEventListener("resize", dismissMenu);
+window.addEventListener("scroll", dismissMenu);
 
 function checkAliases() {
   const counts = new Map();
@@ -280,6 +464,7 @@ $("#review").onclick = () => {
     input.value = aliasFor(p);
     input.readOnly = Boolean(p.alias);
     input.oninput = () => {
+      p.edited = true;
       p.draft = input.value;
       if (current === p) {
         $("#alias").value = p.draft;
@@ -404,6 +589,7 @@ $("#standard").onclick = () => scan(false);
 $("#clear").onclick = resetFilters;
 $("#query").oninput = $("#kind").onchange = () => render();
 $("#alias").oninput = () => {
+  current.edited = true;
   current.draft = $("#alias").value;
   validate();
 };
