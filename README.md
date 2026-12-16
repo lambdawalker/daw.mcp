@@ -93,17 +93,43 @@ From a POSIX shell, run the shell launcher.
 ./run-server.sh
 ```
 
-If `DAW_API_TOKEN` is unset or empty, the launcher generates a fresh token and prints `DAW_API_TOKEN=<token>` once in the console. Copy the value after `=` to your client's environment. Keep the console output private. The generated token lasts for this server run only.
+Once the renderer is listening, **copy just the full AI invitation URL** from the console into a trusted agent's chat. Include everything after `#`. The agent needs HTTP access to the renderer and the ability to make requests with custom headers.
+
+```text
+http://127.0.0.1:8765/ai#token=<one-use-invitation>
+```
+
+The link works once within **15 minutes**. The agent reads the instructions at `GET /ai`, exchanges the invitation for an **eight-hour session**, and checks which instruments are loaded. Opening the prompt or previewing the link leaves the invitation available. Restarting the server invalidates all invitations and sessions.
+
+The default address `127.0.0.1` works for an agent on the same machine. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. For a tunnel, use the address reachable by the agent and keep the entire `/ai#token=…` suffix. Keep the port off public interfaces.
+
+### Operator token and replacement links
+
+If `DAW_API_TOKEN` is unset or empty, the launcher generates a fresh operator token and prints `DAW_API_TOKEN=<token>` once in the console. Keep that line private. The generated token lasts for this server run only.
 
 To reuse a token across restarts, set `DAW_API_TOKEN` before launching. Both scripts reuse an existing value without printing it. Use 32–256 random characters from `A–Z`, `a–z`, `0–9`, `_` and `-`. Invalid values stop startup.
 
-Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8770`. Stop the server with Ctrl+C.
+To create another invitation without reloading plugins, run the following commands in a trusted PowerShell terminal. If the launcher generated the operator token, paste just its value at the hidden prompt. The new link replaces any unused invitation and leaves active sessions running.
 
-All render API endpoints require `Authorization: Bearer <token>`. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
+```powershell
+$base = 'http://127.0.0.1:8765'
+& {
+    $token = $env:DAW_API_TOKEN
+    if (!$token) {
+        $secret = Read-Host 'DAW_API_TOKEN' -AsSecureString
+        $token = [System.Net.NetworkCredential]::new('', $secret).Password
+    }
+    $headers = @{ Authorization = "Bearer $token" }
+    $invite = Invoke-RestMethod -Method Post -Uri "$base/ai/invite" -Headers $headers
+    $base + $invite.link
+}
+```
+
+Both launchers use the locked runtime, listen on `127.0.0.1:8765` by default and run one worker. They accept Uvicorn options such as `--port 8770`. Use `--port 0` to choose an available port. Stop the server with Ctrl+C.
 
 ## Agent example
 
-In the guest, set `DAW_API_TOKEN` and `DAW_URL` (for example `https://midi-host.internal:8765`). Save the snippet as `client.py` beside `take.mid` and run `uv run --no-project --with requests client.py`. The guest needs only the client dependency.
+For a scripted client, set `DAW_INVITE_URL` to the complete invitation in the guest. Save the snippet as `client.py` beside `take.mid`. Adjust aliases for the host and run `uv run --no-project --with requests client.py`. Reuse the resulting session headers for subsequent renders in that process.
 
 ```python
 import json
@@ -112,8 +138,17 @@ from pathlib import Path
 
 import requests
 
-url = os.environ["DAW_URL"].rstrip("/")
-headers = {"Authorization": "Bearer " + os.environ["DAW_API_TOKEN"]}
+url, separator, invitation = os.environ.pop("DAW_INVITE_URL").rpartition("/ai#token=")
+if not separator or not invitation:
+    raise ValueError("Supply the full AI invitation URL")
+session = requests.post(
+    url + "/session",
+    headers={"Authorization": "Bearer " + invitation},
+    allow_redirects=False,
+    timeout=10,
+)
+session.raise_for_status()
+headers = {"Authorization": "Bearer " + session.json()["access_token"]}
 options = {
     "channels": {
         "0": "piano",
@@ -128,6 +163,7 @@ with Path("take.mid").open("rb") as midi:
         headers=headers,
         files={"midi": ("take.mid", midi, "audio/midi")},
         data={"config": json.dumps(options)},
+        allow_redirects=False,
         timeout=(5, 320),
     )
 response.raise_for_status()
@@ -137,6 +173,8 @@ print(json.loads(response.headers["X-Audio-Metrics"]))
 
 ## API
 
+- `GET /ai` is a public plain-text prompt. It contains no credentials, catalog or host settings. The fragment after `#` stays in the original link. The agent reads it there and sends the invitation as `Authorization: Bearer <invitation>` to `POST /session` with an empty body. HTTP 201 returns `access_token`, `token_type` and `expires_in` in seconds.
+- `GET /health`, `GET /instruments` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
 - `GET /health` returns status, sample rate and loaded IDs. `GET /instruments` returns every alias with `loaded` and a `parameters` map. Values are the startup baseline, including configured defaults. Check units, bounds, steps and enum choices before sending overrides.
 - `POST /render` accepts the multipart fields above or one JSON object with `midi_base64` alongside the same options. Send exactly one routing mode. Unknown fields, duplicate JSON keys, file destinations and unknown aliases are rejected. Uploaded filenames are ignored.
 
