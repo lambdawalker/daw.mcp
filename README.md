@@ -4,31 +4,29 @@ Render MIDI on a Windows host from an isolated VM or container. FastAPI accepts 
 
 ## Windows host
 
-Use x64 Python 3.12 and trusted stereo x64 VST3 instruments. Run these PowerShell commands in the checkout.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on x64 Windows and use trusted stereo x64 VST3 instruments. Run these PowerShell commands in the checkout. The project pins Python 3.12 in `.python-version`. The sync creates `.venv` and installs the locked runtime dependencies.
 
 ```powershell
-py -3.12 -m venv .venv
-$python = ".\.venv\Scripts\python.exe"
-& $python -m pip install --only-binary=":all:" -r requirements.txt
-Copy-Item config.example.yaml config.yaml
+uv sync --locked --no-dev
+if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
 ```
 
 Edit `config.yaml` before starting. Remove unused aliases and set exact local `vst3` paths. Use `plugin_name` to select one instrument inside a bundle. For Windows bundles the host resolves the matching x64 module inside the configured directory. Relative paths resolve beside the config file.
 
-- For GUI samplers, set `state: 'patches\piano.vststate'` and run `& $python save_patch.py piano` on the interactive desktop. Choose the sound, wait for samples to load, then close the editor. Use `--overwrite` to edit an existing capture.
+- For GUI samplers, set `state: 'patches\piano.vststate'` and run `uv run --locked --no-dev save_patch.py piano` on the interactive desktop. Choose the sound, wait for samples to load, then close the editor. Use `--overwrite` to edit an existing capture.
 - Alternatively, use `preset` for a local `.vstpreset` or omit both for the factory sound. Optional `defaults` override patch parameters. Use `expose` to allow only selected parameter names, or `[]` to disable tweaks. Omission exposes usable controls.
 - Keep the config, patches and plugin directories inaccessible to the VM. Use a dedicated non-admin Windows account. For JSON saves, grant it write access to `C:\MIDIAirlock\renders`. Keep that directory local and private.
 
 ```powershell
-$env:DAW_API_TOKEN = & $python -c "import secrets; print(secrets.token_urlsafe(32))"
-& $python -m uvicorn server:app --host 127.0.0.1 --port 8765 --workers 1 --no-proxy-headers --limit-concurrency 16
+$env:DAW_API_TOKEN = uv run --locked --no-dev python -c "import secrets; print(secrets.token_urlsafe(32))"
+uv run --locked --no-dev uvicorn server:app --host 127.0.0.1 --port 8765 --workers 1 --no-proxy-headers --limit-concurrency 16
 ```
 
 All endpoints require `Authorization: Bearer <token>`. Provision the same token securely in the agent's environment. The example generates a new token each run. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
 
 ## Agent example
 
-Install `requests` in the guest. Set `DAW_URL` to the host URL, for example `https://midi-host.internal:8765`. The client writes only to its own filesystem.
+In the guest, set `DAW_API_TOKEN` and `DAW_URL` (for example `https://midi-host.internal:8765`). Save the snippet as `client.py` beside `take.mid` and run `uv run --no-project --with requests client.py`. The guest needs only the client dependency.
 
 ```python
 import json
@@ -84,4 +82,15 @@ One spawned worker loads and warms the instruments at startup. It resets plugins
 
 Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) errors before retrying. Check host logs for failed aliases (`503`) or storage (`507`). After a native crash or timeout (`504`), restart the service. Restart after changing patches or config.
 
-For tests, install `requirements-dev.txt` and run `python -m unittest discover -s tests -v`. Set `MDA_VST3` to a built Steinberg `mda-vst3.vst3` bundle for the native integration test. The Windows workflow builds it in the runner workspace.
+## Development
+
+```powershell
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked python -m unittest discover -s tests -v
+```
+
+The default sync includes the `dev` group. Set `MDA_VST3` to the built Steinberg `mda-vst3.vst3` bundle to run the native tests. Windows CI builds the bundle in the runner workspace.
+
+Manage dependencies in `pyproject.toml` with `uv add` or `uv add --dev`. Commit `uv.lock` with any dependency changes. Regenerate the compatibility export with `uv export --locked --no-dev --no-emit-project --no-annotate --output-file requirements.txt`. CI checks that the export matches the lockfile.

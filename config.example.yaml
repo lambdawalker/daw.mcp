@@ -16,7 +16,7 @@ master:
 instruments:
   piano:
     vst3: 'C:\Program Files\Common Files\VST3\Addictive Keys.vst3'
-    state: 'patches\piano.vststate'  # Run python save_patch.py piano first
+    state: 'patches\piano.vststate'  # Capture with uv run --locked --no-dev save_patch.py piano
     fx:
       - {type: reverb, room_size: 0.38, damping: 0.5, wet_level: 0.08, dry_level: 0.9}
       - {type: gain, gain_db: -3.0}
