@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
@@ -20,6 +20,7 @@ from python_multipart.multipart import parse_options_header
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+import ai_session
 from midi import InvalidRender
 from models import CONFIG_FILE, RenderOptions, Settings, config_stamp, read_config
 from worker import RenderWorker, WorkerUnavailable
@@ -35,7 +36,7 @@ async def lifespan(app: FastAPI):
     token = os.environ.get("DAW_API_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise RuntimeError("Set DAW_API_TOKEN to a random URL-safe token of at least 32 characters")
-    app.state.authorization = f"Bearer {token}".encode()
+    app.state.access = ai_session.AgentAccess(token)
     app.state.settings = read_config()
     app.state.lock = asyncio.Lock()
     worker = await asyncio.to_thread(RenderWorker, app.state.settings)
@@ -47,11 +48,7 @@ async def lifespan(app: FastAPI):
 
 
 async def authorize(request: Request):
-    values = request.headers.getlist("authorization")
-    if len(values) != 1 or not secrets.compare_digest(
-        values[0].encode("latin-1"), request.app.state.authorization
-    ):
-        raise HTTPException(401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"})
+    request.app.state.access.authorize(ai_session.credential(request))
 
     # Check local changes before admitting a new render or exposing a catalog.
     # A bad edit must never leave a revoked alias accessible to the agent.
@@ -85,12 +82,13 @@ async def admit(request: Request):
 
 app = FastAPI(
     lifespan=lifespan,
-    dependencies=[Depends(authorize)],
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
     redirect_slashes=False,
 )
+app.include_router(ai_session.router)
+render_api = APIRouter(dependencies=[Depends(authorize)])
 
 
 def launcher_app() -> FastAPI:
@@ -102,7 +100,7 @@ def launcher_app() -> FastAPI:
     return app
 
 
-@app.get("/health")
+@render_api.get("/health")
 async def health(request: Request):
     worker = request.app.state.worker
     loaded = [key for key, info in worker.catalog.items() if info["loaded"]] if worker.alive else []
@@ -114,7 +112,7 @@ async def health(request: Request):
     }
 
 
-@app.get("/instruments")
+@render_api.get("/instruments")
 async def instruments(request: Request):
     worker = request.app.state.worker
     if not worker.alive:
@@ -228,7 +226,7 @@ def save_wav(wav: bytes, settings: Settings) -> str:
     return path.name
 
 
-@app.post("/render", dependencies=[Depends(admit)])
+@render_api.post("/render", dependencies=[Depends(admit)])
 async def render(request: Request):
     settings = request.app.state.settings
     worker = request.app.state.worker
@@ -277,3 +275,6 @@ async def render(request: Request):
             "Cache-Control": "no-store",
         },
     )
+
+
+app.include_router(render_api)

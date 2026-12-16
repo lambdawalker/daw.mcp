@@ -12,7 +12,7 @@ if not exist "config.yaml" (
     goto :failed
 )
 
-uv run --locked --no-dev uvicorn server:launcher_app --factory --host 127.0.0.1 --port 8765 %* --workers 1 --no-proxy-headers --limit-concurrency 16
+uv run --locked --no-dev python run_server.py --host 127.0.0.1 --port 8765 %* --workers 1 --no-proxy-headers --limit-concurrency 16
 set "status=%errorlevel%"
 popd
 exit /b %status%

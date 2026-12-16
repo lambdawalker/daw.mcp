@@ -10,6 +10,7 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi.testclient import TestClient
@@ -39,6 +40,106 @@ class ApiTest(unittest.TestCase):
         )
         self.data = ensemble()
         self.body = {"midi_base64": base64.b64encode(self.data).decode(), "instrument_id": "piano"}
+
+    def invite(self):
+        response = self.client.post("/ai/invite")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        link = urlsplit(response.json()["link"])
+        self.assertEqual((link.netloc, link.path, link.query), ("", "/ai", ""))
+        self.assertTrue(link.fragment.startswith("token="))
+        return {"Authorization": "Bearer " + link.fragment.removeprefix("token=")}
+
+    def test_ai_prompt_is_public_and_previews_do_not_spend_invitation(self):
+        invite = self.invite()
+        owner = self.client.headers.pop("Authorization")
+        for _ in range(2):
+            prompt = self.client.get("/ai", headers={"Host": "untrusted.example"})
+            self.assertEqual(prompt.status_code, 200)
+            self.assertTrue(prompt.headers["content-type"].startswith("text/plain"))
+            self.assertEqual(prompt.headers["referrer-policy"], "no-referrer")
+            for instruction in (
+                "#token=",
+                "POST /session",
+                "Authorization: Bearer",
+                "GET /health",
+                "GET /instruments",
+                "POST /render",
+                "midi_base64",
+                "access_token",
+            ):
+                self.assertIn(instruction, prompt.text)
+            for private in (
+                owner.split()[1],
+                invite["Authorization"].split()[1],
+                "untrusted.example",
+                "bass",
+                "C:/",
+            ):
+                self.assertFalse(private in prompt.text)
+        self.assertEqual(self.client.get("/health").status_code, 401)
+        self.assertEqual(self.client.post("/ai/invite").status_code, 401)
+        self.assertEqual(self.client.post("/session").status_code, 401)
+        self.assertEqual(self.client.post("/session", headers=invite).status_code, 201)
+
+    def test_invite_exchanges_once_for_a_render_session(self):
+        invite = self.invite()
+        for path in ("/health", "/instruments"):
+            self.assertEqual(self.client.get(path, headers=invite).status_code, 401)
+        self.assertEqual(self.client.post("/render", headers=invite).status_code, 401)
+        self.assertEqual(self.client.post("/session").status_code, 401)
+        result = self.client.post("/session", headers=invite)
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(result.json()["token_type"], "Bearer")
+        self.assertGreater(result.json()["expires_in"], 0)
+        access = result.json()["access_token"]
+        self.assertFalse(
+            access in self.client.headers["Authorization"] or access in invite["Authorization"]
+        )
+        session = {"Authorization": "Bearer " + access}
+        self.assertEqual(self.client.post("/session", headers=invite).status_code, 401)
+        self.assertEqual(self.client.post("/session", headers=session).status_code, 401)
+        self.assertEqual(self.client.post("/ai/invite", headers=session).status_code, 401)
+        self.assertEqual(self.client.get("/health", headers=session).status_code, 200)
+        self.assertTrue(self.client.get("/instruments", headers=session).json()["piano"]["loaded"])
+        result = self.client.post("/render", json=self.body, headers=session)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.content[:4], b"RIFF")
+        self.assertEqual(self.client.get("/health").status_code, 200)
+
+    def test_bad_invites_cannot_start_a_session_or_invalidate_the_real_link(self):
+        invite = self.invite()
+        token = invite["Authorization"].split()[1]
+        self.assertEqual(self.client.post("/session?token=" + token).status_code, 401)
+        for headers in (
+            {"Authorization": "Bearer invalid"},
+            {"Authorization": "Basic " + token},
+            [("Authorization", invite["Authorization"])] * 2,
+        ):
+            result = self.client.post("/session", headers=headers)
+            self.assertEqual(result.status_code, 401)
+            self.assertFalse(token in result.text)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = list(
+                pool.map(lambda _: self.client.post("/session", headers=invite), range(2))
+            )
+        self.assertEqual(sorted(r.status_code for r in attempts), [201, 401])
+
+    def test_invite_rotation_and_expiration(self):
+        with patch("ai_session.monotonic", return_value=0) as clock:
+            first = self.invite()
+            second = self.invite()
+            self.assertEqual(self.client.post("/session", headers=first).status_code, 401)
+            clock.return_value = 15 * 60
+            self.assertEqual(self.client.post("/session", headers=second).status_code, 401)
+            result = self.client.post("/session", headers=self.invite()).json()
+            session = {"Authorization": "Bearer " + result["access_token"]}
+            self.invite()
+            self.assertEqual(self.client.get("/health", headers=session).status_code, 200)
+            clock.return_value += result["expires_in"]
+            self.assertEqual(self.client.get("/health", headers=session).status_code, 401)
+            self.assertEqual(self.client.get("/health").status_code, 200)
 
     def test_authentication_and_catalog(self):
         for path in ("/health", "/instruments", "/render"):

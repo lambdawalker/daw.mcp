@@ -17,12 +17,14 @@ import wave
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
 import server
 from instruments import open_instrument
 from models import Instrument, RenderOptions, Settings
+from run_server import listener_url
 from tests.fixtures import ensemble, melody, smf
 from worker import RenderWorker, WorkerUnavailable
 
@@ -112,6 +114,14 @@ class NativeTest(unittest.TestCase):
 
 
 class LauncherTest(unittest.TestCase):
+    def test_listener_url(self):
+        self.assertEqual(
+            listener_url("midi-host.internal", 8770, True), "https://midi-host.internal:8770"
+        )
+        self.assertEqual(listener_url("0.0.0.0", 8765, False), "http://127.0.0.1:8765")
+        self.assertEqual(listener_url("::", 8765, False), "http://[::1]:8765")
+        self.assertEqual(listener_url("2001:db8::1", 8765, True), "https://[2001:db8::1]:8765")
+
     def test_launcher_prints_generated_token_once(self):
         self.launch(None)
 
@@ -147,9 +157,11 @@ class LauncherTest(unittest.TestCase):
         config = json.dumps({"instruments": instruments})
         (project / "config.yaml").write_text(config, encoding="utf-8")
 
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+        port = 0
+        if configured:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
         token = configured or None
         env = os.environ.copy()
         if configured is None:
@@ -158,7 +170,14 @@ class LauncherTest(unittest.TestCase):
             env["DAW_API_TOKEN"] = configured
         env.pop("UV_PROJECT_ENVIRONMENT", None)
         env.pop("VIRTUAL_ENV", None)
-        command = [str(project / script), "--port", str(port), "--limit-max-requests", "1"]
+        requests = 6 if instruments else 5
+        command = [
+            str(project / script),
+            "--port",
+            str(port),
+            "--limit-max-requests",
+            str(requests),
+        ]
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
         # Keep the temporary credential out of the test runner's console.
@@ -170,29 +189,63 @@ class LauncherTest(unittest.TestCase):
         try:
             deadline = time.monotonic() + 45
             while process.poll() is None and time.monotonic() < deadline:
-                if token is None:
-                    match = re.search(
-                        rb"(?m)^DAW_API_TOKEN=([A-Za-z0-9_-]{43})\r?$", output.read_bytes()
-                    )
-                    if not match:
-                        time.sleep(0.1)
-                        continue
-                    token = match[1].decode("ascii")
-                client = HTTPConnection("127.0.0.1", port, timeout=5)
-                try:
-                    client.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+                stdout = output.read_bytes()
+                url = re.search(
+                    rb"(?m)^http://127\.0\.0\.1:\d+/ai#token=[A-Za-z0-9_-]{43}\r?$", stdout
+                )
+                if url:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f"No AI invitation from launcher (exit code {process.poll()})")
+
+            self.assertTrue(b"trusted AI" in stdout)
+            link = urlsplit(url[0].decode().strip())
+            self.assertGreater(link.port, 0)
+            if port:
+                self.assertEqual(link.port, port)
+            if token is None:
+                match = re.search(rb"(?m)^DAW_API_TOKEN=([A-Za-z0-9_-]{43})\r?$", stdout)
+                self.assertIsNotNone(match)
+                token = match[1].decode("ascii")
+            invite = link.fragment.removeprefix("token=")
+            client = HTTPConnection(link.hostname, link.port, timeout=10)
+            try:
+                client.request("GET", link.path)
+                prompt = client.getresponse()
+                self.assertEqual(prompt.status, 200)
+                self.assertIn(b"POST /session", prompt.read())
+                client.request("POST", "/session", headers={"Authorization": f"Bearer {invite}"})
+                response = client.getresponse()
+                self.assertEqual(response.status, 201)
+                session = json.load(response)["access_token"]
+                for key in (token, session):
+                    client.request("GET", "/health", headers={"Authorization": f"Bearer {key}"})
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
                     self.assertEqual(json.load(response)["loaded_instruments"], list(instruments))
-                    break
-                except ConnectionRefusedError:
-                    time.sleep(0.1)
-                finally:
-                    client.close()
-            else:
-                self.fail(f"Launcher failed to start (exit code {process.poll()})")
+                headers = {"Authorization": f"Bearer {session}"}
+                client.request("GET", "/instruments", headers=headers)
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(list(json.load(response)), list(instruments))
+                if instruments:
+                    headers["Content-Type"] = "application/json"
+                    body = {
+                        "midi_base64": base64.b64encode(smf(melody())).decode(),
+                        "instrument_id": "piano",
+                    }
+                    client.request("POST", "/render", body=json.dumps(body), headers=headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read()[:4], b"RIFF")
+            finally:
+                client.close()
             self.assertEqual(process.wait(timeout=15), 0)
-            self.assertEqual(output.read_bytes().count(token.encode()), 0 if configured else 1)
+            stdout = output.read_bytes()
+            self.assertEqual(stdout.count(token.encode()), 0 if configured else 1)
+            self.assertEqual(stdout.count(invite.encode()), 1)
+            self.assertFalse(session.encode() in stdout)
             self.assertEqual((project / "config.yaml").read_text(encoding="utf-8"), config)
         finally:
             if process.poll() is None:
