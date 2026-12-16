@@ -81,21 +81,25 @@ For manual setup, copy `config.example.yaml` to `config.yaml` if it does not exi
 
 ### Start the renderer
 
+On Windows, run the launcher from PowerShell.
+
 ```powershell
-$env:DAW_API_TOKEN = uv run --locked --no-dev python -c "import secrets; print(secrets.token_urlsafe(32))"
 .\run-server.bat
 ```
 
-From a POSIX shell, use the same configured checkout and run the following commands.
+From a POSIX shell, run the shell launcher.
 
 ```sh
-export DAW_API_TOKEN="$(uv run --locked --no-dev python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ./run-server.sh
 ```
 
-Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8770`. If you already have `DAW_API_TOKEN` set, skip token generation. Stop the server with Ctrl+C.
+If `DAW_API_TOKEN` is unset or empty, the launcher generates a fresh token and prints `DAW_API_TOKEN=<token>` once in the console. Copy the value after `=` to your client's environment. Keep the console output private. The generated token lasts for this server run only.
 
-All render API endpoints require `Authorization: Bearer <token>`. Provision the same token securely in the agent's environment. The example generates a new token each run. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
+To reuse a token across restarts, set `DAW_API_TOKEN` before launching. Both scripts reuse an existing value without printing it. Use 32–256 random characters from `A–Z`, `a–z`, `0–9`, `_` and `-`. Invalid values stop startup.
+
+Both launchers use the locked runtime, listen on `127.0.0.1:8765` and run one worker. They accept Uvicorn options such as `--port 8770`. Stop the server with Ctrl+C.
+
+All render API endpoints require `Authorization: Bearer <token>`. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. Keep the port off public interfaces. Run one server instance without reload.
 
 ## Agent example
 

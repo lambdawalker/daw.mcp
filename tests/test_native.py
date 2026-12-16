@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -109,7 +110,27 @@ class NativeTest(unittest.TestCase):
         with self.assertRaises(WorkerUnavailable):
             worker.render(*job)
 
-    def test_platform_launcher_from_another_directory(self):
+
+class LauncherTest(unittest.TestCase):
+    def test_launcher_prints_generated_token_once(self):
+        self.launch(None)
+
+    def test_launcher_handles_empty_token(self):
+        self.launch("")
+
+    def test_launcher_preserves_configured_token_privately(self):
+        self.launch(secrets.token_urlsafe(32))
+
+    def test_launcher_rejects_invalid_token_without_replacing_it(self):
+        with patch.dict(os.environ, DAW_API_TOKEN="too-short"), patch("builtins.print") as output:
+            with (
+                self.assertRaisesRegex(RuntimeError, "DAW_API_TOKEN"),
+                TestClient(server.launcher_app()),
+            ):
+                self.fail("Invalid token was accepted")
+            output.assert_not_called()
+
+    def launch(self, configured: str | None):
         # Never start a test with the operator's config, patches or virtualenv.
         root = Path(__file__).resolve().parents[1]
         project = Path(self.enterContext(tempfile.TemporaryDirectory())) / "host with spaces"
@@ -119,32 +140,50 @@ class NativeTest(unittest.TestCase):
             shutil.copy(root / name, project)
         for source in root.glob("*.py"):
             shutil.copy(source, project)
-        vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
-        config = {"instruments": {"piano": {"vst3": vst, "plugin_name": "mda Piano"}}}
-        (project / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+        instruments = {}
+        if sample := os.environ.get("MDA_VST3"):
+            vst = str(Path(sample).resolve(strict=True))
+            instruments["piano"] = {"vst3": vst, "plugin_name": "mda Piano"}
+        config = json.dumps({"instruments": instruments})
+        (project / "config.yaml").write_text(config, encoding="utf-8")
 
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        token = secrets.token_urlsafe(32)
-        env = dict(os.environ, DAW_API_TOKEN=token)
+        token = configured or None
+        env = os.environ.copy()
+        if configured is None:
+            env.pop("DAW_API_TOKEN", None)
+        else:
+            env["DAW_API_TOKEN"] = configured
         env.pop("UV_PROJECT_ENVIRONMENT", None)
         env.pop("VIRTUAL_ENV", None)
         command = [str(project / script), "--port", str(port), "--limit-max-requests", "1"]
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
-        process = subprocess.Popen(
-            command, cwd=project.parent, env=env, start_new_session=os.name != "nt"
-        )
+        # Keep the temporary credential out of the test runner's console.
+        output = project.parent / "launcher.log"
+        with output.open("wb") as log:
+            process = subprocess.Popen(
+                command, cwd=project.parent, env=env, stdout=log, start_new_session=os.name != "nt"
+            )
         try:
             deadline = time.monotonic() + 45
             while process.poll() is None and time.monotonic() < deadline:
+                if token is None:
+                    match = re.search(
+                        rb"(?m)^DAW_API_TOKEN=([A-Za-z0-9_-]{43})\r?$", output.read_bytes()
+                    )
+                    if not match:
+                        time.sleep(0.1)
+                        continue
+                    token = match[1].decode("ascii")
                 client = HTTPConnection("127.0.0.1", port, timeout=5)
                 try:
                     client.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
-                    self.assertEqual(json.load(response)["loaded_instruments"], ["piano"])
+                    self.assertEqual(json.load(response)["loaded_instruments"], list(instruments))
                     break
                 except ConnectionRefusedError:
                     time.sleep(0.1)
@@ -153,6 +192,8 @@ class NativeTest(unittest.TestCase):
             else:
                 self.fail(f"Launcher failed to start (exit code {process.poll()})")
             self.assertEqual(process.wait(timeout=15), 0)
+            self.assertEqual(output.read_bytes().count(token.encode()), 0 if configured else 1)
+            self.assertEqual((project / "config.yaml").read_text(encoding="utf-8"), config)
         finally:
             if process.poll() is None:
                 if os.name == "nt":

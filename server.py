@@ -93,6 +93,15 @@ app = FastAPI(
 )
 
 
+def launcher_app() -> FastAPI:
+    """Provision a per-run token only for the run-server launchers."""
+    if not os.environ.get("DAW_API_TOKEN"):
+        token = secrets.token_urlsafe(32)
+        os.environ["DAW_API_TOKEN"] = token
+        print(f"DAW_API_TOKEN={token}", flush=True)
+    return app
+
+
 @app.get("/health")
 async def health(request: Request):
     worker = request.app.state.worker
