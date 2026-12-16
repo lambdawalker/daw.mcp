@@ -12,17 +12,23 @@ Run `.\run-admin.bat` on the host desktop, or `./run-admin.sh` in a POSIX shell.
 
 1. Search by plugin, vendor or alias. **Scan folders** shows the search locations. On Windows, choose **Scan all drives** there to include nonstandard locations on local fixed disks. The scan skips network drives, links, junctions and inaccessible directories. To include custom local folders in regular scans, set `$env:DAW_VST3_DIRS = 'D:\Audio\VST3;E:\Synths'` before launching. Use `:` as the separator on POSIX.
 2. Select a trusted stereo x64 instrument, choose its API alias, and click **Add to whitelist**. Discovery reads VST3 metadata without executing plugin code. Confirmation runs the plugin in a temporary worker under your Windows account. A plugin that fails its check stays disabled. Effects are view-only. Files without recognized metadata appear as **Unverified**. Legacy VST2 DLLs are outside this host's scope.
-3. To enable several instruments, select rows using the shortcuts below or use the header checkbox to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Checks run one at a time. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
+3. To enable several instruments, select rows using the shortcuts below or click **Select all** to select available matches in the current filter. Selections persist across searches, up to the 64-instrument whitelist limit. Click **Enable selected**, review paths and edit the suggested aliases, then **Check and enable**. Checks run one at a time. The dashboard saves successful entries together and lists any failures. A stale scan or conflicting alias stops the batch without saving.
 4. **Remove from whitelist** revokes the alias and keeps the installation intact. Its configuration moves to `disabled_instruments` for restoration, including the patch and FX. You can remove the last instrument. The running renderer picks up changes on the next authenticated request, after any current render finishes. Use `GET /instruments` to verify loaded status.
 
 The dashboard listens only on `127.0.0.1:8766` with a fresh private credential for each launch. Use `--port 0` for a free port or `--no-browser` to print the private link in a trusted terminal. Keep the link local. The VM's API token cannot administer the host. Close the dashboard with Ctrl+C when finished. The renderer runs independently.
+
+#### Exporting the plugin list
+
+Click **Export** and choose **Download CSV** for a spreadsheet or **Download JSON** for scripts. The browser downloads every entry from the latest scan, including effects, unverified plugins and missing installations. Filters and selections do not narrow the export. To include nonstandard Windows installation locations, use **Scan folders → Scan all drives** first.
+
+Each entry includes its name, vendor, version, type, saved alias, access status, whitelist membership, file presence and local path. Review paths before sharing. Temporary scan IDs and unsaved edits are excluded. CSV prefixes formula-like values with an apostrophe. JSON preserves the original values.
 
 #### Selecting plugins
 
 | Gesture in the list | Action |
 | --- | --- |
 | Click an available row | Select only that plugin and show its details |
-| Ctrl+click or click a checkbox | Toggle one plugin while keeping the other selections |
+| Ctrl+click or tap on a touchscreen | Toggle one plugin while keeping the other selections |
 | Shift+click | Select the range from the previous anchor to the clicked row, in either direction |
 | Ctrl+Shift+click | Add a range to your selection |
 | Drag across rows | Select a range. Hold Ctrl to add it. Hold near the top or bottom to scroll |

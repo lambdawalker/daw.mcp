@@ -62,10 +62,63 @@ function message(text, error = false) {
   if (text && matchMedia("(max-width: 920px)").matches) $("#message").scrollIntoView();
 }
 
+function accessLabel(p) {
+  if (!p.present) return "Missing";
+  if (p.allowed) return "Whitelisted";
+  return p.kind === "effect" ? "View only" : "Available";
+}
+
 function status(p) {
-  if (!p.present) return node("span", "Missing", "status missing");
-  if (p.allowed) return node("span", "Whitelisted", "status allowed");
-  return node("span", p.kind === "effect" ? "View only" : "Available", "status");
+  const state = !p.present ? " missing" : p.allowed ? " allowed" : "";
+  return node("span", accessLabel(p), "status" + state);
+}
+
+function csvCell(value) {
+  let text = String(value ?? "");
+  // Treat plugin metadata as text even when opened by a spreadsheet.
+  if (/^[\t\r\n]|^\s*[=+@-]/.test(text.normalize("NFKC"))) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function exportInventory(format) {
+  // Use the whole scan, never the filtered table, temporary IDs or draft aliases.
+  const records = plugins.map(p => ({
+    name: p.name, vendor: p.vendor, version: p.version, kind: p.kind,
+    alias: p.alias, access: accessLabel(p), whitelisted: p.allowed, present: p.present, path: p.path,
+  }));
+  if (!records.length) return;
+
+  let file;
+  if (format === "csv") {
+    const columns = Object.keys(records[0]);
+    const lines = records.map(record => columns.map(key => csvCell(record[key])).join(","));
+    file = new Blob(["\uFEFF", columns.join(","), "\r\n", lines.join("\r\n"), "\r\n"],
+      { type: "text/csv;charset=utf-8" });
+  } else {
+    file = new Blob([JSON.stringify(records, null, 2), "\n"], { type: "application/json" });
+  }
+
+  const link = node("a");
+  const url = URL.createObjectURL(file);
+  link.href = url;
+  link.download = "daw-mcp-plugins." + format;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$("#export").onclick = () => {
+  const count = plugins.length;
+  const scope = count === 1 ? "the only entry" : "all " + count + " entries";
+  $("#exportSummary").textContent = "Download " + scope + " from the latest scan, regardless of filters or selection.";
+  $("#exportDialog").showModal();
+};
+for (const button of document.querySelectorAll("[data-format]")) {
+  button.onclick = () => {
+    exportInventory(button.dataset.format);
+    $("#exportDialog").close();
+  };
 }
 
 function suggest(name) {
@@ -110,14 +163,14 @@ function select(p, scroll = false) {
   $("#details").hidden = !p;
   $("#unselected").hidden = Boolean(p);
   if (!p) return;
-  const previous = $("tr[data-selected]");
+  const previous = $("tr[data-current]");
   if (previous) {
-    previous.removeAttribute("data-selected");
+    previous.removeAttribute("data-current");
     previous.querySelector(".chevron").remove();
     previous.querySelector("button").removeAttribute("aria-current");
   }
   const row = document.getElementById(p.id);
-  row.dataset.selected = "";
+  row.dataset.current = "";
   row.querySelector("button").setAttribute("aria-current", "true");
   const arrow = icon("arrow");
   arrow.classList.add("chevron");
@@ -147,18 +200,7 @@ function pluginRow(p) {
   name.title = p.name;
   const labels = node("div");
   labels.append(name, node("small", p.vendor || "Unknown vendor"));
-  const pickBox = node("label", undefined, "pick");
-  if (filters.available(p)) {
-    const box = node("input");
-    box.type = "checkbox";
-    box.setAttribute("aria-label", "Select " + p.name);
-    pickBox.onclick = event => {
-      event.stopPropagation();
-      if (event.target === box) choose(p, event, true);
-    };
-    pickBox.append(box);
-  }
-  identity.append(pickBox, tile, labels);
+  identity.append(tile, labels);
   const alias = node("span", p.alias || "—", "alias");
   alias.title = p.alias || "";
   for (const value of [identity, kinds[p.kind], alias, status(p)]) {
@@ -235,14 +277,15 @@ function range(from, to) {
   return start <= end ? span : span.reverse();
 }
 
-function choose(p, event, checkbox = false) {
-  if (filters.available(p) && slots) {
-    const add = additive(event);
+function choose(p, event) {
+  const canSelect = filters.available(p) && slots > 0;
+  const add = additive(event) || (canSelect && event.pointerType === "touch");
+  if (canSelect) {
     if (event.shiftKey && anchor) {
       applySelection([...(add ? chosen : []), ...range(anchor, p)]);
     } else {
       anchor = p;
-      if (checkbox || add) {
+      if (add) {
         const next = new Set(chosen);
         if (next.has(p)) next.delete(p);
         else next.add(p);
@@ -252,23 +295,21 @@ function choose(p, event, checkbox = false) {
       }
     }
   }
-  select(p, !checkbox && !event.shiftKey && !additive(event));
+  select(p, !event.shiftKey && !add);
 }
 
 function syncSelection(limited = false) {
   const count = chosen.size;
-  let checked = 0;
   for (const p of visible) {
-    const box = document.getElementById(p.id).querySelector("input");
-    box.checked = chosen.has(p);
-    box.disabled = !box.checked && count === slots;
-    if (box.checked) checked++;
+    const button = document.getElementById(p.id).querySelector("button");
+    button.setAttribute("aria-pressed", String(chosen.has(p)));
   }
-  const all = $("#checkAll");
-  all.checked = checked > 0 && checked === visible.length;
-  all.indeterminate = checked > 0 && checked < visible.length;
-  all.disabled = !visible.length || (!checked && count === slots);
-  all.parentElement.title = !slots ? "Whitelist full" : "Select available plugins in these results";
+  const all = $("#selectAll");
+  const clearVisible = canClearVisible();
+  all.textContent = clearVisible ? "Clear visible" : "Select all";
+  all.title = clearVisible ? "Deselect these results" : "Select available plugins in these results";
+  all.hidden = !visible.length;
+  all.disabled = !clearVisible && count === slots;
   $("#review").disabled = !count;
   $("#clearSelection").hidden = $("#selectedCount").hidden = !count;
   $("#selectedCount").textContent = count;
@@ -290,8 +331,13 @@ function selectVisible() {
   applySelection([...chosen, ...visible]);
 }
 
-$("#checkAll").onchange = () => {
-  if ($("#checkAll").checked && chosen.size < slots) return selectVisible();
+function canClearVisible() {
+  return visible.some(p => chosen.has(p))
+    && (chosen.size === slots || visible.every(p => chosen.has(p)));
+}
+
+$("#selectAll").onclick = () => {
+  if (!canClearVisible()) return selectVisible();
   anchor = null;
   const shown = new Set(visible);
   applySelection([...chosen].filter(p => !shown.has(p)));
@@ -324,7 +370,7 @@ scrollArea.addEventListener("keydown", event => {
 let drag = null;
 const rows = $("#rows");
 rows.addEventListener("pointerdown", event => {
-  if (event.button !== 0 || event.pointerType !== "mouse" || !slots || event.target.closest(".pick")) return;
+  if (event.button !== 0 || event.pointerType !== "mouse" || !slots) return;
   const row = event.target.closest("tr");
   const start = row && displayed[row.sectionRowIndex];
   if (!start || !filters.available(start)) return;
@@ -543,6 +589,7 @@ async function update(endpoint, options, progress) {
     chosen.clear();
     const rank = p => p.allowed ? 0 : p.kind === "instrument" ? 1 : p.kind === "unknown" ? 2 : 3;
     plugins = data.plugins.sort((a, b) => rank(a) - rank(b));
+    $("#export").disabled = !plugins.length;
     $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
     $("#roots").replaceChildren(...data.folders.map(folder => {
       const li = node("li");
@@ -558,7 +605,7 @@ async function update(endpoint, options, progress) {
     } else {
       const alias = options.items ? data.enabled[0] : options.alias;
       render(plugins.find(p => p.alias === alias), false);
-      const selected = $("tr[data-selected]");
+      const selected = $("tr[data-current]");
       if (selected) selected.scrollIntoView({ block: "nearest" });
       if (options.items) batchResult(data, reviewed);
       else message((options.allow ? "Whitelisted " : "Removed ") + options.alias + ". Changes apply on the next render API request.");
