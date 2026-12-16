@@ -737,9 +737,11 @@ class LauncherTest(unittest.TestCase):
         shutil.copytree(root / "admin_ui", checkout / "admin_ui")
         (checkout / "Test.vst3").touch()
         env = dict(os.environ, DAW_VST3_DIRS=str(checkout))
+        env.pop("DAW_PUBLIC_URL", None)
         for key in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "DAW_API_TOKEN", "VST3_PATH"):
             env.pop(key, None)
         command = [str(checkout / script), "--no-browser", "--port", "0", "--admin-port", "0"]
+        command.extend(["--host", "127.0.0.1"])
         if os.name == "nt":
             command = [os.environ["COMSPEC"], "/d", "/c", "call", *command]
         # Keep the temporary private URL out of CI logs.
@@ -776,6 +778,19 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn("Test", [p["name"] for p in json.load(response)["plugins"]])
                 self.assertFalse((checkout / "config.yaml").exists())
+                headers = {"Authorization": "Bearer " + url.fragment}
+                while time.monotonic() < deadline:
+                    client.request("GET", "/api/server", headers=headers)
+                    status = json.load(client.getresponse())
+                    if status["phase"] != "starting":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(status["phase"], "empty")
+                self.assertIn("--host", status["invite_error"])
+                self.assertFalse(status["address"])
+                self.assertNotIn(b"/ai#token=", output.read_bytes())
+                client.request("POST", "/api/server/invite", headers=headers)
+                self.assertEqual(client.getresponse().status, 409)
             finally:
                 client.close()
         finally:

@@ -8,6 +8,7 @@ import sys
 import threading
 import webbrowser
 from contextlib import nullcontext
+from ipaddress import ip_address
 from pathlib import Path
 
 import click
@@ -16,15 +17,9 @@ from uvicorn.supervisors import ChangeReload
 
 from admin import HOST, create_admin
 from ai_session import INVITE_SECONDS
+from host_network import listener_url, private_address, public_url
 from host_status import HostStatus
 from whitelist import Whitelist
-
-
-def listener_url(host: str, port: int, tls: bool) -> str:
-    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-    if ":" in host:
-        host = f"[{host}]"
-    return f"{'https' if tls else 'http'}://{host}:{port}"
 
 
 class DashboardServer(uvicorn.Server):
@@ -34,10 +29,11 @@ class DashboardServer(uvicorn.Server):
 
 
 class RendererServer(uvicorn.Server):
-    def __init__(self, config, admin_port, no_browser):
+    def __init__(self, config, admin_port, no_browser, public_url):
         super().__init__(config)
         self.admin_port = admin_port
         self.no_browser = no_browser
+        self.public_url = public_url
 
     async def serve(self, sockets=None):
         from server import app
@@ -84,12 +80,20 @@ class RendererServer(uvicorn.Server):
         await super().startup(sockets)
         from server import app
 
-        if self.config.uds or self.config.fd is not None:
-            print("Use POST /ai/invite through your HTTP gateway to get an AI link.", flush=True)
+        base = self.public_url
+        if not base and not self.config.uds and self.config.fd is None:
+            # Use the actual port, including when --port 0 was requested.
+            address, port = self.servers[0].sockets[0].getsockname()[:2]
+            if not ip_address(address).is_loopback:
+                base = await asyncio.to_thread(
+                    listener_url, self.config.host, port, self.config.is_ssl
+                )
+        if not base:
+            app.state.dashboard.invite_error = (
+                "No remote AI link. Restart with --host <LAN IP> or --public-url <gateway URL>."
+            )
+            print(app.state.dashboard.invite_error, flush=True)
             return
-        # Use the actual bound port, including when --port 0 was requested.
-        port = self.servers[0].sockets[0].getsockname()[1]
-        base = listener_url(self.config.host, port, self.config.is_ssl)
         app.state.dashboard.address = base
         print(
             "To start a render session, send only the full URL below to a trusted AI\n"
@@ -102,8 +106,22 @@ class RendererServer(uvicorn.Server):
 
 # Reuse Uvicorn's option definitions so both shell launchers accept the same CLI.
 @click.command(
-    params=[p for p in uvicorn.main.params if p.name not in {"app", "factory"}],
+    params=[p for p in uvicorn.main.params if p.name not in {"app", "factory", "host"}],
     context_settings=uvicorn.main.context_settings,
+)
+@click.option(
+    "--host",
+    default="auto",
+    show_default=True,
+    help="Render API bind address. Auto selects a private LAN adapter or falls back to local only.",
+)
+@click.option(
+    "--public-url",
+    type=public_url,
+    envvar="DAW_PUBLIC_URL",
+    show_envvar=True,
+    metavar="URL",
+    help="Base URL reachable by the AI, including any gateway port and path prefix.",
 )
 @click.option(
     "--admin-port",
@@ -115,8 +133,10 @@ class RendererServer(uvicorn.Server):
 @click.option(
     "--no-browser", is_flag=True, help="Print the private dashboard link without opening a browser."
 )
-def main(admin_port, no_browser, **options):
+def main(admin_port, no_browser, public_url, **options):
     sys.path.insert(0, options.pop("app_dir"))
+    if options["host"] == "auto":
+        options["host"] = private_address() or HOST
     if options["log_config"] is None:
         options.pop("log_config")
     options["headers"] = [header.split(":", 1) for header in options["headers"]]
@@ -133,7 +153,7 @@ def main(admin_port, no_browser, **options):
             )
         )
     )
-    server = RendererServer(config, admin_port, no_browser)
+    server = RendererServer(config, admin_port, no_browser, public_url)
     try:
         if config.should_reload:
             with config.bind_socket() as sock:

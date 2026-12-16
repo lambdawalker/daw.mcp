@@ -17,7 +17,7 @@ The renderer reads the whitelist at startup **without loading any VSTs**. The **
 - **Queued** and **Loading** show work in progress. The progress bar covers the requested batch. **Ready** means the instrument is warm. **Failed** includes a reason and a retry action. A timed-out process can affect other instruments it owns.
 - **Render activity** shows the current aliases and recent request status codes and durations. The host excludes request bodies, headers and credentials from this view.
 
-The render API defaults to `127.0.0.1:8765`. The dashboard has its own credential and stays on `127.0.0.1:8766` even if the render API is bound to another interface. Use `--admin-port 0` for a free dashboard port or `--no-browser` to open the private console link yourself. The VM's API token cannot administer the host.
+The render API listens on one private IPv4 address on port `8765` by default. The dashboard has its own credential and stays on `127.0.0.1:8766`. Use `--admin-port 0` for a free dashboard port or `--no-browser` to open the private console link yourself. The VM's API token cannot administer the host.
 
 ### Plugin library
 
@@ -95,12 +95,18 @@ For manual setup, copy `config.example.yaml` to `config.yaml` if it does not exi
 Once the renderer is listening, **copy just the full AI invitation URL** from the console into a trusted agent's chat. Include everything after `#`. The agent needs HTTP access to the renderer and the ability to make requests with custom headers.
 
 ```text
-http://127.0.0.1:8765/ai#token=<one-use-invitation>
+http://192.168.1.23:8765/ai#token=<one-use-invitation>
 ```
 
 The link works once within **15 minutes**. The agent reads the instructions at `GET /ai`, exchanges the invitation for an **eight-hour session**, and lists the instruments available on demand. Opening the prompt or previewing the link leaves the invitation available. Restarting the server invalidates all invitations and sessions.
 
-The default address `127.0.0.1` works for an agent on the same machine. For a VM, bind `--host` to the host-only adapter IP, restrict Windows Firewall to the VM's source IP, and use a trusted TLS certificate with `--ssl-certfile` and `--ssl-keyfile` or a private authenticated tunnel. For a tunnel, use the address reachable by the agent and keep the entire `/ai#token=…` suffix. Keep the port off public interfaces.
+The console and **Copy new AI link** use the same address. The launcher prefers the private IPv4 address on the default route. If no route is available, it tries private addresses assigned to the host. Without a usable private address, the renderer starts locally and the dashboard explains how to enable remote invitations.
+
+- **Same private network** — Run `.\run-server.bat`. On the AI machine, check that opening the displayed server address followed by `/ai` shows the instructions. This test uses no token. Allow the render port only from the AI machine on your firewall.
+- **Multiple adapters, VPN or VM** — Choose the host adapter the other machine can reach. For example, `.\run-server.bat --host 192.168.1.23` binds the render API to that IP and uses it in invitations. Substitute the DAW computer's address.
+- **Private HTTPS tunnel or reverse proxy** — For a gateway on the DAW computer that forwards to `127.0.0.1:8765`, use `.\run-server.bat --host 127.0.0.1 --public-url https://daw.example.net`. Include any external port and path prefix. The gateway must forward all API routes and strip the prefix. You can also set `DAW_PUBLIC_URL`. The command-line option takes precedence.
+
+`--public-url` changes the advertised base URL only. It neither creates a tunnel nor modifies firewall rules. Keep the API off public interfaces. Use a trusted network or an encrypted connection. Direct TLS is available through `--ssl-certfile` and `--ssl-keyfile`. Forward only the render API and keep the private dashboard on the DAW computer.
 
 ### Operator token and replacement links
 
@@ -108,10 +114,11 @@ If `DAW_API_TOKEN` is unset or empty, the launcher generates a fresh operator to
 
 To reuse a token across restarts, set `DAW_API_TOKEN` before launching. Both scripts reuse an existing value without printing it. Use 32–256 random characters from `A–Z`, `a–z`, `0–9`, `_` and `-`. Invalid values stop startup.
 
-To create another invitation without reloading plugins, run the following commands in a trusted PowerShell terminal. If the launcher generated the operator token, paste just its value at the hidden prompt. The new link replaces any unused invitation and leaves active sessions running.
+To create another invitation, use **Copy new AI link** or run the following commands in a trusted PowerShell terminal. Set `$base` to the advertised address shown in **Server**. If you use a gateway, set `$listener` to the direct address on the host so the operator token stays on the DAW computer. If the launcher generated the operator token, paste just its value at the hidden prompt. The new link replaces any unused invitation and leaves active sessions running.
 
 ```powershell
-$base = 'http://127.0.0.1:8765'
+$base = 'http://192.168.1.23:8765'
+$listener = $base
 & {
     $token = $env:DAW_API_TOKEN
     if (!$token) {
@@ -119,7 +126,7 @@ $base = 'http://127.0.0.1:8765'
         $token = [System.Net.NetworkCredential]::new('', $secret).Password
     }
     $headers = @{ Authorization = "Bearer $token" }
-    $invite = Invoke-RestMethod -Method Post -Uri "$base/ai/invite" -Headers $headers
+    $invite = Invoke-RestMethod -Method Post -Uri "$listener/ai/invite" -Headers $headers -MaximumRedirection 0
     $base + $invite.link
 }
 ```
