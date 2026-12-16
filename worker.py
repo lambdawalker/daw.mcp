@@ -1,0 +1,108 @@
+"""Private, single-owner process for native code. No network listener or shared queue."""
+
+import json
+import logging
+import multiprocessing
+import os
+from multiprocessing.connection import Connection
+from threading import Lock
+
+from midi import InvalidRender
+from models import RenderOptions, Settings
+
+log = logging.getLogger(__name__)
+
+
+class WorkerUnavailable(Exception):
+    pass
+
+
+def _serve(pipe: Connection, settings: Settings) -> None:
+    os.environ.pop("DAW_API_TOKEN", None)
+    from audio_engine import AudioEngine, InstrumentUnavailable
+
+    def reply(status: int, data: object) -> None:
+        pipe.send_bytes(json.dumps([status, data], allow_nan=False).encode())
+
+    engine = AudioEngine(settings)
+    reply(200, engine.catalog())
+    while True:
+        try:
+            # Only the host sends Python objects on this private pipe.
+            request = pipe.recv()
+        except EOFError:
+            return
+        if request is None:
+            return
+        try:
+            wav, metrics = engine.render(*request)
+        except InvalidRender as exc:
+            reply(422, str(exc))
+        except InstrumentUnavailable:
+            reply(503, None)
+        except Exception:
+            log.exception("Render failed. Retiring native worker with uncertain state.")
+            return
+        else:
+            reply(200, metrics)
+            pipe.send_bytes(wav)
+            del wav
+
+
+class RenderWorker:
+    """Only one job can own the pipe, even if its HTTP client disconnects."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._lock = Lock()
+        context = multiprocessing.get_context("spawn")
+        self._pipe, child = context.Pipe()
+        self._process = context.Process(target=_serve, args=(child, settings), daemon=True)
+        self._process.start()
+        child.close()
+        try:
+            _, self.catalog = self._receive()
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def alive(self) -> bool:
+        return not self._pipe.closed and self._process.is_alive()
+
+    def _receive(self) -> tuple[int, object]:
+        if not self._pipe.poll(self.settings.render_timeout_seconds):
+            raise TimeoutError("Native worker timed out")
+        # Never unpickle a response from the native process.
+        return json.loads(self._pipe.recv_bytes(maxlength=16 * 1024 * 1024))
+
+    def render(self, data: bytes, options: RenderOptions) -> tuple[bytes, dict]:
+        with self._lock:
+            if not self.alive:
+                raise WorkerUnavailable
+            try:
+                self._pipe.send((data, options))
+                status, result = self._receive()
+                if status == 422:
+                    raise InvalidRender(result)
+                if status != 200:
+                    raise WorkerUnavailable
+                frames = int(self.settings.max_duration_seconds * self.settings.sample_rate)
+                wav = self._pipe.recv_bytes(maxlength=frames * 6 + 4096)
+                return wav, result
+            except TimeoutError:
+                self.close()
+                raise
+            except (EOFError, OSError, ValueError) as exc:
+                if isinstance(exc, InvalidRender):
+                    raise
+                self.close()
+                raise WorkerUnavailable from exc
+
+    def close(self) -> None:
+        if not self._pipe.closed:
+            self._pipe.close()
+        self._process.join(timeout=1)
+        if self._process.is_alive():
+            self._process.kill()
+            self._process.join(timeout=5)

@@ -1,0 +1,3 @@
+-r requirements.txt
+httpx2==2.18.1
+ruff==0.17.7
