@@ -268,6 +268,77 @@ class SelectionTest(BrowserTest):
         self.assertEqual(event.value.suggested_filename, "daw-mcp-plugins." + kind)
         return event.value.path().read_bytes()
 
+    def test_type_sources_filter_search_and_export(self):
+        data = catalog()
+        for i, name in enumerate(
+            [
+                "SWAM Alto Flute 3",
+                "FabFilter Pro-Q 3",
+                "Youlean Loudness Meter 2",
+                "Komplete Kontrol",
+                "Custom synth",
+            ],
+            start=1,
+        ):
+            data["plugins"][i].update(name=name, kind="unknown")
+        data["plugins"][6].update(name="Vital", kind="effect")
+        self.library.scan.return_value = data
+        page = self.page
+        page.locator("#rescan").click()
+        expect(page.locator("#rows")).to_contain_text("SWAM Alto Flute 3")
+        for kind, name in [
+            ("utility", "Youlean Loudness Meter 2"),
+            ("host", "Komplete Kontrol"),
+            ("unknown", "Custom synth"),
+        ]:
+            page.locator("#kind").select_option(kind)
+            expect(self.rows).to_have_count(1)
+            expect(self.row(0).locator("button")).to_have_text(name)
+        page.locator("#kind").select_option("effect")
+        expect(self.rows.locator("button")).to_have_text(["FabFilter Pro-Q 3", "Vital", "Reverb"])
+        self.row(1).click()
+        expect(page.locator("#type")).to_have_text("Effect")
+        expect(page.locator("#typeSource")).to_have_text("VST3")
+        expect(page.locator("#description")).to_be_hidden()
+        expect(page.locator("#status")).to_have_text("View only")
+        expect(page.locator("#edit")).to_be_hidden()
+        page.locator("#kind").select_option("instrument")
+        page.locator("#query").fill("breathier tone")
+        expect(self.rows).to_have_count(1)
+        self.row(0).click()
+        expect(self.row(0).locator(".summary")).to_contain_text("breathier tone")
+        expect(page.locator("#typeSource")).to_have_text("Catalog")
+        expect(page.locator("#status")).to_have_text("Available")
+        page.locator("#review").click()
+        expect(page.locator("#reviewList")).to_contain_text("Instrument · Catalog")
+        page.keyboard.press("Escape")
+        records = json.loads(self.download("json"))
+        flute = next(r for r in records if r["name"] == "SWAM Alto Flute 3")
+        self.assertEqual(flute["kind"], "unknown")
+        self.assertEqual(flute["display_kind"], "instrument")
+        self.assertEqual(flute["kind_source"], "catalog")
+        self.assertEqual(flute["category"], "Woodwinds")
+        self.assertIn("breathier tone", flute["description"])
+        self.assertFalse(flute["whitelisted"])
+        csv_rows = csv.DictReader(io.StringIO(self.download("csv").decode("utf-8-sig")))
+        self.assertEqual(next(r for r in csv_rows if r["name"] == "Vital")["kind_source"], "vst3")
+
+    def test_checks_on_left_and_type_visible_at_all_sizes(self):
+        page = self.page
+        for width in [1280, 1024, 390]:
+            page.set_viewport_size({"width": width, "height": 840})
+            checks = page.locator("#checks").bounding_box()
+            library = page.locator(".library").bounding_box()
+            expect(self.row(0).locator(".alias:visible")).to_have_text("allowed")
+            if width > 920:
+                self.assertLess(checks["x"], library["x"])
+                expect(self.row(0).locator(".plugin-type")).to_be_visible()
+            else:
+                self.assertLess(checks["y"], library["y"])
+                label = self.row(0).locator(".compact-type")
+                expect(label).to_be_visible()
+                expect(label).to_have_text("Instrument · VST3")
+
     def test_inventory_export_ignores_selection_filters_and_drafts(self):
         self.row(1).click()
         self.page.locator("#alias").fill("not-saved")
@@ -287,6 +358,10 @@ class SelectionTest(BrowserTest):
                 "whitelisted",
                 "present",
                 "path",
+                "display_kind",
+                "kind_source",
+                "category",
+                "description",
             },
         )
         by_name = {record["name"]: record for record in records}
@@ -387,7 +462,9 @@ class CheckPanelTest(BrowserTest):
         page.reload()
         expect(limit).to_have_value("1")
         expect(page.locator("#rows .catalog svg path")).to_have_count(4)
-        expect(page.locator("#type")).to_have_text("Unverified")
+        expect(page.locator("#type")).to_have_text("Instrument")
+        expect(page.locator("#typeSource")).to_have_text("Catalog")
+        expect(page.locator("#rows .summary").first).to_be_visible()
         expect(page.locator("#description")).to_be_visible()
         rows = page.locator("#rows tr")
         rows.nth(0).click()
@@ -418,6 +495,7 @@ class CheckPanelTest(BrowserTest):
         expect(page.locator("#checkBar")).to_have_attribute("value", "2")
         expect(page.locator("#query")).to_have_value("Vital")
         expect(rows.first).to_contain_text("Whitelisted")
+        expect(page.locator("#typeSource")).to_have_text("Checked")
         page.locator("#query").fill("Violin")
         rows.first.click()
         page.locator("#alias").fill("violin-draft")
@@ -432,6 +510,8 @@ class CheckPanelTest(BrowserTest):
         page.locator("#query").fill("")
         expect(page.locator("#rows tr[data-pending]")).to_have_count(0)
         page.locator("#rows").get_by_text("Unknown", exact=True).click()
+        expect(page.locator("#type")).to_have_text("Unverified")
+        expect(page.locator("#typeSource")).to_be_empty()
         expect(page.locator("#description")).to_be_hidden()
         limit.select_option("auto")
         page.reload()

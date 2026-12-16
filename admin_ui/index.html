@@ -52,6 +52,25 @@
     </div>
     <div id="message" role="status" hidden></div>
     <div class="workspace">
+      <aside class="panel checks" id="checks" aria-label="Instrument checks">
+        <div class="detail-heading">
+          <h2>Instrument checks</h2>
+          <span class="status" id="workState" role="status">Idle</span>
+        </div>
+        <div class="check-settings">
+          <div class="line">
+            <label for="parallelChecks">Parallel checks</label>
+            <select id="parallelChecks" aria-describedby="parallelHint" disabled></select>
+          </div>
+          <p id="parallelHint"></p>
+        </div>
+        <div id="checkProgress">
+          <div class="line"><strong id="progress" aria-live="polite">No checks yet</strong><span id="percent">0%</span></div>
+          <progress id="checkBar" value="0" max="1" aria-label="Instrument checks completed"></progress>
+          <p id="checkCounts">Select instruments to start checking.</p>
+        </div>
+        <ul id="activeChecks" aria-label="Instrument check results"></ul>
+      </aside>
       <section class="library panel" aria-label="Plugin library">
         <nav aria-label="Access filters">
           <button data-filter="all" aria-pressed="true">All plugins <span>0</span></button>
@@ -61,12 +80,14 @@
         </nav>
         <div class="filters">
           <label class="search"><svg><use href="#search"/></svg>
-            <input type="search" id="query" aria-label="Search plugins" placeholder="Search plugins, vendors or aliases" autocomplete="off">
+            <input type="search" id="query" aria-label="Search plugins" placeholder="Search plugins or descriptions" autocomplete="off">
           </label>
           <select aria-label="Plugin type" id="kind">
             <option value="">All types</option>
             <option value="instrument">Instruments</option>
             <option value="effect">Effects</option>
+            <option value="utility">Utilities</option>
+            <option value="host">Hosts &amp; shells</option>
             <option value="unknown">Unverified</option>
           </select>
           <div class="batch-tools">
@@ -107,7 +128,7 @@
           </div>
           <div class="body">
             <p id="description" hidden></p>
-            <div class="line"><span>Type</span><span id="type"></span></div>
+            <div class="line"><span>Type</span><span><span id="type"></span><small id="typeSource"></small></span></div>
             <div class="line"><span>Access</span><span id="status"></span></div>
             <div id="aliasBox">
               <label for="alias">Instrument alias</label>
@@ -123,25 +144,6 @@
             </div>
           </div>
         </div>
-      </aside>
-      <aside class="panel checks" id="checks" aria-label="Instrument checks">
-        <div class="detail-heading">
-          <h2>Instrument checks</h2>
-          <span class="status" id="workState" role="status">Idle</span>
-        </div>
-        <div class="check-settings">
-          <div class="line">
-            <label for="parallelChecks">Parallel checks</label>
-            <select id="parallelChecks" aria-describedby="parallelHint" disabled></select>
-          </div>
-          <p id="parallelHint"></p>
-        </div>
-        <div id="checkProgress">
-          <div class="line"><strong id="progress" aria-live="polite">No checks yet</strong><span id="percent">0%</span></div>
-          <progress id="checkBar" value="0" max="1" aria-label="Instrument checks completed"></progress>
-          <p id="checkCounts">Select instruments to start checking.</p>
-        </div>
-        <ul id="activeChecks" aria-label="Instrument check results"></ul>
       </aside>
     </div>
   </main>

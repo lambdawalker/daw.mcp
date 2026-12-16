@@ -493,6 +493,59 @@ disabled_instruments:
         self.assertEqual(read_config(self.cfg).instruments["keys"].plugin_name, "Keys")
         self.probe.assert_called_once()
 
+    def test_json5_module_info_and_factory_defaults(self):
+        bundle = self.folder / "Suite.vst3" / "Contents"
+        bundle.mkdir(parents=True)
+        (bundle / "moduleinfo.json").write_text(
+            """{
+              // The factory and module can supply defaults shared by the classes.
+              'Factory Info': {Vendor: 'Studio'}, Version: '3.2',
+              Classes: [
+                {Category: 'Audio Module Class', Name: 'Lead', 'Sub Categories': 'Instrument|Synth'},
+                {Category: 'Audio Module Class', Name: 'Echo', 'Sub Categories': ['Fx|Delay'],
+                 Vendor: 'Delay Makers', Version: '1'},
+                {Category: 'Audio Module Class', Name: 'Other', 'Sub Categories': ['NotInstrument']},
+              ],
+            }""",
+            encoding="utf-8",
+        )
+        rows = {row["name"]: row for row in self.scan()}
+        self.assertEqual(rows["Lead"]["kind"], "instrument")
+        self.assertEqual(rows["Lead"]["vendor"], "Studio")
+        self.assertEqual(rows["Lead"]["version"], "3.2")
+        self.assertEqual(rows["Echo"]["kind"], "effect")
+        self.assertEqual(rows["Echo"]["vendor"], "Delay Makers")
+        self.assertEqual(rows["Echo"]["version"], "1")
+        self.assertEqual(rows["Other"]["kind"], "unknown")
+        self.probe.assert_not_called()
+
+    def test_rescan_refreshes_changed_and_malformed_metadata(self):
+        bundle = self.folder / "Sound.vst3" / "Contents" / "Resources"
+        bundle.mkdir(parents=True)
+        manifest = bundle / "moduleinfo.json"
+        for tag, expected in [("Instrument", "instrument"), ("Fx", "effect"), (None, "unknown")]:
+            text = "{Classes:[{Category:'Audio Module Class',Name:'Sound','Sub Categories':'TAG'}]}"
+            manifest.write_text(text.replace("TAG", tag) if tag else "{", encoding="utf-8")
+            row = next(p for p in self.scan() if p["name"] == "Sound")
+            self.assertEqual(row["kind"], expected)
+        self.probe.assert_not_called()
+
+    def test_session_type_evidence_requires_a_successful_check_of_the_same_file(self):
+        (row,) = self.scan()
+        self.assertFalse(row["checked_instrument"])
+        self.probe.side_effect = HTTPException(422, "Unavailable")
+        self.edit(row, "synth", expected=422)
+        self.assertFalse(self.scan()[0]["checked_instrument"])
+        self.probe.side_effect = None
+        active = self.edit(row, "synth")
+        self.assertEqual(active["kind"], "unknown")
+        self.assertTrue(active["checked_instrument"])
+        self.assertTrue(self.scan()[0]["checked_instrument"])
+        self.assertFalse(Whitelist(self.cfg).scan(False)["plugins"][0]["checked_instrument"])
+        self.module.write_bytes(b"replacement")
+        self.assertFalse(self.scan()[0]["checked_instrument"])
+        self.assertEqual(self.probe.call_count, 2)
+
     def test_scan_scopes(self):
         with patch.dict(os.environ, DAW_VST3_DIRS=os.pathsep.join([str(self.folder), "relative"])):
             self.assertIn(self.folder, standard_folders())
