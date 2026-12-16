@@ -1,10 +1,11 @@
 """Strict, separate schemas for host configuration and untrusted render requests."""
 
+import os
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 CONFIG_FILE = Path(__file__).resolve().with_name("config.yaml")
 MAX_MIDI_BYTES = 1_048_576
@@ -138,7 +139,15 @@ class Settings(StrictModel):
     max_saved_bytes: int = Field(default=1_073_741_824, ge=0)
     max_saved_files: int = Field(default=256, ge=0)
     master: Master = Field(default_factory=Master)
-    instruments: dict[Alias, Instrument] = Field(min_length=1, max_length=64)
+    instruments: dict[Alias, Instrument] = Field(max_length=64)
+    disabled_instruments: dict[Alias, Instrument] = Field(default_factory=dict)
+    _source_stamp: tuple[int, int, int] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def distinct_aliases(self) -> Self:
+        if self.instruments.keys() & self.disabled_instruments.keys():
+            raise ValueError("An alias cannot be both enabled and disabled")
+        return self
 
 
 class _ConfigLoader(yaml.SafeLoader):
@@ -149,12 +158,23 @@ class _ConfigLoader(yaml.SafeLoader):
         return mapping
 
 
-def read_config(path: Path = CONFIG_FILE) -> Settings:
-    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ConfigLoader)
-    settings = Settings.model_validate(data)
-    for spec in settings.instruments.values():
+def config_stamp(stat: os.stat_result) -> tuple[int, int, int]:
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def parse_config(content: bytes, path: Path) -> Settings:
+    settings = Settings.model_validate(yaml.load(content.decode("utf-8"), Loader=_ConfigLoader))
+    for spec in (*settings.instruments.values(), *settings.disabled_instruments.values()):
         for field in ("vst3", "state", "preset"):
             value = getattr(spec, field)
             if value is not None:
                 setattr(spec, field, str((path.parent / value).resolve()))
+    return settings
+
+
+def read_config(path: Path = CONFIG_FILE) -> Settings:
+    with path.open("rb") as file:
+        stamp = config_stamp(os.fstat(file.fileno()))
+        settings = parse_config(file.read(), path)
+    settings._source_stamp = stamp
     return settings

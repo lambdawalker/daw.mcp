@@ -38,6 +38,15 @@ class AudioTest(unittest.TestCase):
         self.assertEqual(self.bass.reset_count, 2)
         self.assertEqual(before, self.engine.catalog())
 
+    def test_reconfigure_keeps_unrelated_warm_instruments(self):
+        previous = self.engine.slots["piano"]
+        updated = settings()
+        del updated.instruments["bass"]
+        self.engine.configure(updated)
+        self.assertIs(self.engine.slots["piano"], previous)
+        self.assertEqual(list(self.engine.catalog()), ["piano"])
+        self.assertEqual(self.loader.call_count, 2)
+
     def test_bad_data_never_reaches_plugin(self):
         for opts in [
             {"instrument_id": "violin"},

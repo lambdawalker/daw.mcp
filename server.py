@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
@@ -20,7 +21,7 @@ from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from midi import InvalidRender
-from models import RenderOptions, Settings, read_config
+from models import CONFIG_FILE, RenderOptions, Settings, config_stamp, read_config
 from worker import RenderWorker, WorkerUnavailable
 
 AIRLOCK = Path(r"C:\MIDIAirlock\renders")
@@ -42,7 +43,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        await asyncio.to_thread(worker.close)
+        await asyncio.to_thread(app.state.worker.close)
 
 
 async def authorize(request: Request):
@@ -51,6 +52,25 @@ async def authorize(request: Request):
         values[0].encode("latin-1"), request.app.state.authorization
     ):
         raise HTTPException(401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"})
+
+    # Check local changes before admitting a new render or exposing a catalog.
+    # A bad edit must never leave a revoked alias accessible to the agent.
+    state = request.app.state
+    try:
+        stamp = state.settings._source_stamp
+        if stamp is None or stamp == config_stamp(CONFIG_FILE.stat()):
+            return
+        if state.lock.locked():
+            raise HTTPException(429, "Configuration change pending", headers={"Retry-After": "1"})
+        async with state.lock:
+            settings = read_config()
+            if state.worker.alive:
+                await asyncio.to_thread(state.worker.configure, settings)
+            else:
+                state.worker = await asyncio.to_thread(RenderWorker, settings)
+            state.settings = settings
+    except (ValueError, OSError, EOFError, yaml.YAMLError, WorkerUnavailable):
+        raise HTTPException(503, "Host configuration unavailable") from None
 
 
 async def admit(request: Request):

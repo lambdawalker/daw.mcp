@@ -118,8 +118,7 @@ def apply_values(plugin: VST3Plugin, values: Parameters) -> None:
             parameter.raw_value = parameter.get_raw_value_for(value)
 
 
-def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
-    path = Path(spec.vst3)
+def module_path(path: Path) -> Path:
     # On Windows a .vst3 can be a file or a bundle. Some JUCE scanners
     # require the exact x64 module inside the configured bundle.
     if os.name == "nt" and path.is_dir():
@@ -128,7 +127,11 @@ def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
             if not module.resolve().is_relative_to(path.resolve()):
                 raise ValueError("VST3 module outside its configured bundle")
             path = module
-    plugin = VST3Plugin(str(path), plugin_name=spec.plugin_name)
+    return path
+
+
+def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
+    plugin = VST3Plugin(str(module_path(Path(spec.vst3))), plugin_name=spec.plugin_name)
     if not plugin.is_instrument:
         raise ValueError("Configured VST3 is not an instrument")
     if spec.preset:
