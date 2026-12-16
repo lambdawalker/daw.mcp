@@ -9,11 +9,12 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import yaml
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
@@ -24,6 +25,7 @@ import ai_session
 from host_status import ActivityLog, HostStatus
 from midi import InvalidRender
 from models import CONFIG_FILE, LoadSelection, RenderOptions, Settings, config_stamp, read_config
+from plugin_catalog import LibrarySnapshot, PluginCatalog
 from render_pool import RenderPool
 from worker import WorkerUnavailable
 
@@ -40,6 +42,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Set DAW_API_TOKEN to a random URL-safe token of at least 32 characters")
     state = app.state
     state.access = ai_session.AgentAccess(token)
+    state.catalog = PluginCatalog()
     state.monitor = getattr(state, "dashboard", None) or HostStatus()
     state.lock = asyncio.Lock()
     state.invalid = False
@@ -156,6 +159,33 @@ async def health(request: Request):
         "loaded_instruments": loaded,
         "available_instruments": available,
     }
+
+
+@render_api.get("/catalog")
+def catalog(
+    request: Request,
+    q: str = Query(default="", max_length=120),
+    kind: Literal["instrument", "effect", "host", "utility", "unknown"] | None = None,
+    status: Literal["disabled", "enabled", "checking", "failed", "missing"] | None = None,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    """Read metadata off the event loop, without acquiring the render lock."""
+    state = request.app.state
+    library = getattr(state, "library", None)
+    snapshot = library.catalog_snapshot() if library is not None else LibrarySnapshot()
+    failures = {k for k, entry in state.worker.catalog.items() if entry.get("status") == "failed"}
+    result = state.catalog.page(
+        snapshot,
+        state.settings,
+        failures,
+        q=q,
+        kind=kind,
+        status=status,
+        offset=offset,
+        limit=limit,
+    )
+    return JSONResponse(result, headers=ai_session.PRIVATE)
 
 
 @render_api.get("/instruments")

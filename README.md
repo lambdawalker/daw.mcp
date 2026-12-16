@@ -59,7 +59,7 @@ The **Type** column shows where each classification came from. Manifest data tak
 | **Catalog** | The plugin name matches an offline entry for an instrument, effect, utility, host or shell. This suggestion never grants access or overrides a reported type. |
 | **Unverified** | No source identified the type. A plugin can have this label before any check has run. |
 
-Use **All types** to filter by the displayed type. The bundled icons, developer names and descriptions in `admin_ui/plugin_catalog.js` contain no installation paths or user aliases.
+Use **All types** to filter by the displayed type. The dashboard and render API share the offline descriptions and developer hints in `admin_ui/plugin_catalog.json`. Icons remain in `admin_ui/plugin_catalog.js`.
 
 #### Exporting the plugin list
 
@@ -107,6 +107,14 @@ The console and **Copy new AI link** use the same address. On Windows the launch
 - **Private HTTPS tunnel or reverse proxy** — For a gateway on the DAW computer that forwards to `127.0.0.1:8765`, use `.\run-server.bat --host 127.0.0.1 --public-url https://daw.example.net`. Include any external port and path prefix. The gateway must forward all API routes and strip the prefix. You can also set `DAW_PUBLIC_URL`. The command-line option takes precedence.
 
 `--public-url` changes the advertised base URL only. It neither creates a tunnel nor modifies firewall rules. Keep the API off public interfaces. Use a trusted network or an encrypted connection. Direct TLS is available through `--ssl-certfile` and `--ssl-keyfile`. Forward only the render API and keep the private dashboard on the DAW computer.
+
+### Suggestions from your plugin library
+
+An authenticated AI can browse the scanned library, including disabled VSTs. The instructions at `/ai` ask the agent to check for useful alternatives when choosing sounds. For example, if a solo needs sustained, expressive notes and SWAM Cello 3 is installed but disabled, the agent can explain why it would fit and offer a part using an enabled instrument in the meantime. Effects can inform manual mixing suggestions.
+
+To accept a suggestion, search for its name in **Plugin library**, choose **Add to whitelist** and complete the check. Tell the agent when the instrument is enabled. It can refresh the available aliases and use the new one in the same session. Catalog access never authorizes enabling, opening, loading or rendering a disabled plugin.
+
+The agent sees the latest dashboard scan, including **Scan all drives** when you choose it. Before any dashboard scan, the first catalog read discovers the standard folders and `DAW_VST3_DIRS` once. Use **Rescan** after installing plugins. The agent cannot supply a search path or initiate a full-drive scan.
 
 ### Operator token and replacement links
 
@@ -180,7 +188,9 @@ print(json.loads(response.headers["X-Audio-Metrics"]))
 ## API
 
 - `GET /ai` is a public plain-text prompt. It contains no credentials, catalog or host settings. The fragment after `#` stays in the original link. The agent reads it there and sends the invitation as `Authorization: Bearer <invitation>` to `POST /session` with an empty body. HTTP 201 returns `access_token`, `token_type` and `expires_in` in seconds.
-- `GET /health`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
+- `GET /health`, `GET /catalog`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
+- `GET /catalog?status=disabled&kind=instrument&q=strings` searches installed instruments that could be enabled. Omit the filters for the full library. The optional `q` matches words in names, developers, categories and descriptions. Filter `kind` by `instrument`, `effect`, `utility`, `host` or `unknown`, and `status` by `enabled`, `disabled`, `checking`, `failed` or `missing`.
+- Catalog pages include `scope`, `total`, `plugins` and `next_offset`. Use `limit` (default 50, maximum 100) and pass `next_offset` as `offset` until it is null. Entries include plugin metadata, `kind_source`, presence and enablement. Only enabled rows include a usable alias. Paths, presets, inactive aliases and dashboard action IDs stay on the host.
 - `GET /health` distinguishes `available_instruments` from `loaded_instruments`. A healthy idle server can report empty `loaded_instruments`. `GET /instruments` returns each alias with `status`, `loaded` and `parameters`. Both reads leave idle instruments unloaded.
 - To inspect parameters before rendering, send `POST /instruments/load` with JSON `{"aliases":["piano"]}`. It returns the requested entries with their parameter maps. Check units, bounds, steps and enum choices before sending overrides. Use this only when needed. A regular render loads its instruments automatically.
 - `POST /render` accepts the multipart fields above or one JSON object with `midi_base64` alongside the same options. Send exactly one routing mode. Unknown fields, duplicate JSON keys, file destinations and unknown aliases are rejected. Uploaded filenames are ignored.

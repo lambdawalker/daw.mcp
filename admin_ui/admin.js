@@ -977,4 +977,4 @@ $("#copyPath").onclick = async () => {
   }
 };
 drawWave();
-scan(false);
+pluginInfo.ready.then(() => scan(false));

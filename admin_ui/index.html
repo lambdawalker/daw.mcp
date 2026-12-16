@@ -54,7 +54,7 @@
       <div class="actions">
         <button id="retryLoads" hidden><svg><use href="#refresh"/></svg>Retry failed</button>
         <button id="checkNetwork" aria-expanded="false" aria-controls="networkHelp" hidden>Check connection</button>
-        <button id="copyInvite" class="primary" disabled title="Creates a one-use link and replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
+        <button id="copyInvite" class="primary" disabled title="The AI can browse scanned plugins and render enabled instruments. Replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
       </div>
     </div>
     <section id="networkHelp" class="panel" aria-label="Check connection" hidden>
@@ -113,6 +113,7 @@
     <dialog id="inviteDialog" aria-labelledby="inviteHeading">
       <div class="line"><h2 id="inviteHeading">AI invitation</h2><button data-close aria-label="Close"><svg><use href="#close"/></svg></button></div>
       <p>Copy this private URL to a trusted AI. It works once within 15 minutes.</p>
+      <p>The AI can browse scanned plugins and render enabled instruments. Only you can enable a plugin.</p>
       <input id="inviteUrl" readonly aria-label="One-use AI link">
     </dialog>
   </main>

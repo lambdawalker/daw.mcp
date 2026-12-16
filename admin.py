@@ -197,4 +197,8 @@ def create_admin(token: str, port: int, library: Whitelist, state=None) -> FastA
     def catalog():
         return FileResponse(UI / "plugin_catalog.js", media_type="text/javascript")
 
+    @app.get("/plugin_catalog.json")
+    def descriptions():
+        return FileResponse(UI / "plugin_catalog.json", media_type="application/json")
+
     return app

@@ -424,7 +424,14 @@ disabled_instruments:
         self.assertFalse(self.cfg.exists())
 
     def test_loopback_secret_origin_and_fixed_assets(self):
-        for page in ("/", "/admin.js", "/admin.css", "/plugin_catalog.js", "/plugin_filters.js"):
+        for page in (
+            "/",
+            "/admin.js",
+            "/admin.css",
+            "/plugin_catalog.js",
+            "/plugin_catalog.json",
+            "/plugin_filters.js",
+        ):
             response = self.client.get(page)
             self.assertEqual(response.status_code, 200)
             self.assertNotIn(self.token, response.text)
@@ -673,6 +680,7 @@ class NativeAccessTest(unittest.TestCase):
         config = folder / "config.yaml"
         config.write_bytes(b"instruments: {}\n")
         library = Whitelist(config)
+        self.enterContext(patch.object(server.app.state, "library", library, create=True))
         self.enterContext(patch("whitelist.standard_folders", return_value=[vst.parent]))
         token = secrets.token_urlsafe(32)
         self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=token))
@@ -690,11 +698,22 @@ class NativeAccessTest(unittest.TestCase):
         self.assertEqual(agent.get("/instruments").json(), {})
         worker = server.app.state.worker
         piano = next(p for p in library.scan(False)["plugins"] if p["name"] == "mda Piano")
+
+        def recommendations():
+            page = agent.get("/catalog?kind=instrument&status=disabled&q=mda%20piano").json()
+            return {item["name"] for item in page["plugins"]}
+
+        self.assertIn("mda Piano", recommendations())
+        self.assertFalse(worker._owners)
         active = library.change(piano["id"], True, "piano")
         native = next(row for row in active["plugins"] if row["alias"] == "piano")["native"]
         self.assertEqual(native["kind"], "instrument")
         self.assertTrue(native["vendor"])
         self.assertEqual(agent.get("/health").json()["available_instruments"], ["piano"])
+        self.assertNotIn("mda Piano", recommendations())
+        self.assertEqual(
+            agent.get("/catalog?status=enabled").json()["plugins"][0]["alias"], "piano"
+        )
         payload = {
             "instrument_id": "piano",
             "midi_base64": base64.b64encode(smf(melody())).decode(),
@@ -702,6 +721,7 @@ class NativeAccessTest(unittest.TestCase):
         self.assertEqual(agent.post("/render", json=payload).status_code, 200)
         key = next(p["id"] for p in active["plugins"] if p["alias"] == "piano")
         library.change(key, False, "piano")
+        self.assertIn("mda Piano", recommendations())
         self.assertEqual(agent.post("/render", json=payload).status_code, 422)
         self.assertEqual(agent.get("/instruments").json(), {})
         self.assertIs(worker, server.app.state.worker)

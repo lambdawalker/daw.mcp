@@ -18,6 +18,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
 from models import CONFIG_FILE, MAX_INSTRUMENTS, Instrument, Settings, parse_config
+from plugin_catalog import LibrarySnapshot
 from plugin_editor import Editor
 from vst_inventory import (
     Plugin,
@@ -147,6 +148,7 @@ class Whitelist:
         self._checked: dict[str, dict] = {}
         self._editors: dict[str, Editor] = {}
         self.paths: set[Path] = set()
+        self._scan_scope = None
         self.roots: list[Path] = []
         self.skipped = 0
         self.raw = b""
@@ -183,7 +185,26 @@ class Whitelist:
                 raise HTTPException(409, "Configuration changed. Rescan after checks finish.")
             self.roots, self.paths, self.skipped = roots, paths, skipped
             self._refresh(raw)
+            self._scan_scope = "all_drives" if full else "standard"
             return self._view()
+
+    def catalog_snapshot(self) -> LibrarySnapshot:
+        """Share the scan scope and observed metadata without sharing action IDs or controls."""
+        with self._lock:
+            inspected = {}
+            for stamp, editor in self._editors.items():
+                state = editor.state
+                if not state.get("member") and state.get("metadata"):
+                    inspected[stamp] = state["metadata"]
+            checks = {c.stamp: "failed" for c in self._recent if c.status == "failed"}
+            checks.update({c.stamp: "checking" for c in self._reserved.values()})
+            return LibrarySnapshot(
+                paths=self.paths if self._scan_scope else None,
+                scope=self._scan_scope or "standard",
+                checked=self._checked,
+                inspected=inspected,
+                checks=checks,
+            )
 
     def _refresh(self, raw: bytes, approved: dict[str, dict] | None = None) -> None:
         try:

@@ -226,5 +226,5 @@
     }
     setTimeout(refreshHost, document.hidden ? 3500 : view?.phase === "loading" || view?.active ? 400 : 1000);
   }
-  refreshHost();
+  pluginInfo.ready.then(refreshHost);
 })();
