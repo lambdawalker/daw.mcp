@@ -72,8 +72,17 @@ function suggest(name) {
     .replace(/^-+|-+$/g, "");
   const base = (/^[a-z]/.test(slug) ? slug : "vst-" + slug).slice(0, 42);
   let alias = base;
-  for (let i = 2; plugins.some(p => p.alias === alias); i++) alias = base + "-" + i;
+  const pending = new Set(Array.from(chosen, p => p.draft));
+  for (let i = 2; pending.has(alias) || plugins.some(p => p.alias === alias); i++) alias = base + "-" + i;
   return alias;
+}
+
+function aliasError(p, alias) {
+  if (!/^[a-z][a-z0-9_-]{0,47}$/.test(alias))
+    return "Start with a lowercase letter. Use a–z, 0–9, underscores or hyphens.";
+  if (plugins.some(other => other !== p && other.alias === alias))
+    return "This alias is already reserved. Choose another.";
+  return "";
 }
 
 function validate() {
@@ -83,10 +92,8 @@ function validate() {
   if (!p.allowed) {
     if (!p.present) error = "Plugin files are missing. Restore the installation and rescan.";
     else if (p.kind === "effect") error = "Effects are listed for reference. Only instruments can receive MIDI.";
-    else if (!/^[a-z][a-z0-9_-]{0,47}$/.test(alias))
-      error = "Start with a lowercase letter. Use a–z, 0–9, underscores or hyphens.";
-    else if (plugins.some(other => other !== p && other.alias === alias))
-      error = "This alias is already reserved. Choose another.";
+    else if (!slots) error = "Whitelist full. Remove an instrument before adding another.";
+    else error = aliasError(p, alias);
   }
   let hint = "The agent uses this ID when requesting a render.";
   if (p.alias && !p.allowed) hint = "Adding this alias restores its saved patch and settings.";
@@ -119,7 +126,7 @@ function select(p, scroll = false) {
   $("#type").textContent = kinds[p.kind];
   $("#status").replaceChildren(status(p));
   $("#aliasBox").hidden = !p.alias && p.kind === "effect";
-  $("#alias").value = p.alias || suggest(p.name);
+  $("#alias").value = aliasFor(p);
   $("#alias").readOnly = Boolean(p.alias);
   $("#path").textContent = p.path;
   $("#edit").className = p.allowed ? "danger" : "primary";
@@ -139,7 +146,19 @@ function pluginRow(p) {
   name.title = p.name;
   const labels = node("div");
   labels.append(name, node("small", p.vendor || "Unknown vendor"));
-  identity.append(tile, labels);
+  const pickBox = node("label", undefined, "pick");
+  if (filters.available(p)) {
+    const box = node("input");
+    box.type = "checkbox";
+    box.setAttribute("aria-label", "Select " + p.name);
+    pickBox.onclick = event => event.stopPropagation();
+    box.onchange = () => {
+      pick(p, box.checked);
+      syncSelection();
+    };
+    pickBox.append(box);
+  }
+  identity.append(pickBox, tile, labels);
   const alias = node("span", p.alias || "—", "alias");
   alias.title = p.alias || "";
   for (const value of [identity, kinds[p.kind], alias, status(p)]) {
@@ -168,6 +187,8 @@ function render(preferred = current, resetScroll = true) {
   $("#clear").hidden = !plugins.length;
   $("#count").textContent = results.length + " of " + plugins.length + " plugins";
   select(results.includes(preferred) ? preferred : results[0]);
+  visible = results.filter(filters.available);
+  syncSelection();
 }
 
 function resetFilters() {
@@ -176,10 +197,151 @@ function resetFilters() {
   render();
 }
 
+// Keep the selection across searches, but never reuse IDs from an older scan.
+const chosen = new Set();
+let visible = [];
+let slots = 0;
+const aliasFor = p => p.alias ?? p.draft ?? suggest(p.name);
+
+function pick(p, checked) {
+  if (!checked) chosen.delete(p);
+  else if (chosen.size < slots) {
+    if (!p.alias) p.draft ??= suggest(p.name);
+    chosen.add(p);
+  }
+}
+
+function syncSelection() {
+  const count = chosen.size;
+  let checked = 0;
+  for (const p of visible) {
+    const box = document.getElementById(p.id).querySelector("input");
+    box.checked = chosen.has(p);
+    box.disabled = !box.checked && count === slots;
+    if (box.checked) checked++;
+  }
+  const all = $("#checkAll");
+  all.checked = checked > 0 && checked === visible.length;
+  all.indeterminate = checked > 0 && checked < visible.length;
+  all.disabled = !visible.length || (!checked && count === slots);
+  all.parentElement.title = !slots ? "Whitelist full" : "Select available plugins in these results";
+  $("#review").disabled = !count;
+  $("#clearSelection").hidden = $("#selectedCount").hidden = !count;
+  $("#selectedCount").textContent = count;
+  $("#slotCount").hidden = !count && slots > 0;
+  $("#scanTime").hidden = !$("#slotCount").hidden;
+  $("#slotCount").textContent = slots ? count + " of " + slots + " free slots selected" : "Whitelist full";
+  if (current && chosen.has(current)) $("#alias").value = aliasFor(current);
+}
+
+$("#checkAll").onchange = () => {
+  const add = $("#checkAll").checked && chosen.size < slots;
+  if (add && visible.filter(p => !chosen.has(p)).length > slots - chosen.size)
+    message("Selected up to the whitelist limit. Review the selection before enabling.");
+  for (const p of visible) pick(p, add);
+  syncSelection();
+};
+$("#clearSelection").onclick = () => {
+  chosen.clear();
+  syncSelection();
+};
+
+function checkAliases() {
+  const counts = new Map();
+  for (const p of chosen) {
+    const alias = aliasFor(p);
+    counts.set(alias, (counts.get(alias) || 0) + 1);
+  }
+  let error = "";
+  const inputs = $("#reviewList").querySelectorAll("input");
+  let index = 0;
+  for (const p of chosen) {
+    const alias = aliasFor(p);
+    const problem = aliasError(p, alias) || (counts.get(alias) > 1 && !p.alias ? "Use a unique alias for each plugin." : "");
+    inputs[index++].setAttribute("aria-invalid", String(Boolean(problem)));
+    error ||= problem;
+  }
+  $("#enable").disabled = Boolean(error);
+  $("#batchHint").className = error ? "invalid" : "";
+  $("#batchHint").textContent = error || "Only instruments that pass will be enabled. Saved aliases restore their previous settings.";
+  return !error;
+}
+
+$("#review").onclick = () => {
+  $("#reviewList").replaceChildren(...Array.from(chosen, p => {
+    const row = node("li");
+    const details = node("div");
+    details.append(node("strong", p.name), node("small", p.alias ? "Restore" : kinds[p.kind], p.kind), node("code", p.path));
+    const input = node("input");
+    input.setAttribute("aria-label", "Alias for " + p.name);
+    input.maxLength = 48;
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.value = aliasFor(p);
+    input.readOnly = Boolean(p.alias);
+    input.oninput = () => {
+      p.draft = input.value;
+      if (current === p) {
+        $("#alias").value = p.draft;
+        validate();
+      }
+      checkAliases();
+    };
+    row.append(details, input);
+    return row;
+  }));
+  $("#enable").textContent = "Check and enable (" + chosen.size + ")";
+  checkAliases();
+  $("#batch").showModal();
+  $("#reviewList").scrollTop = 0;
+};
+
+$("#enable").onclick = () => {
+  if (!checkAliases()) return;
+  const items = Array.from(chosen, p => ({ id: p.id, alias: aliasFor(p) }));
+  $("#batch").close();
+  update("whitelist/enable", { items }, "Checking selected plugins…");
+};
+
+async function showProgress(signal) {
+  try {
+    const response = await fetch("/api/whitelist/progress", {
+      headers: { Authorization: "Bearer " + secret }, signal, redirect: "error",
+    });
+    if (response.ok) {
+      const step = await response.json();
+      if (step && !signal.aborted)
+        $("#progress").textContent = "Checking " + step.index + " of " + step.total + " · " + step.alias;
+    }
+  } catch {
+    // The original request reports errors. Progress is optional.
+  }
+  if (!signal.aborted) setTimeout(() => showProgress(signal), 800);
+}
+
+function batchResult(data, reviewed) {
+  const failed = Object.entries(data.failed);
+  const summary = "Enabled " + data.enabled.length + " of " + reviewed.length + (reviewed.length === 1 ? " selected plugin." : " selected plugins.");
+  if (failed.length) {
+    $("#issuesTitle").textContent = failed.length === 1 ? "One plugin could not be enabled" : "Some plugins could not be enabled";
+    $("#summary").textContent = summary;
+    $("#failed").replaceChildren(...failed.map(([alias, reason]) => {
+      const row = node("li");
+      const plugin = reviewed.find(p => aliasFor(p) === alias);
+      row.append(node("strong", plugin.name + " · " + alias), node("code", plugin.path), node("p", reason));
+      return row;
+    }));
+    $("#issues").showModal();
+  }
+  message(summary + (data.enabled.length ? " Changes apply on the next render API request." : ""), !data.enabled.length);
+}
+
 async function update(endpoint, options, progress) {
   message("");
   $("#progress").textContent = progress;
   $("#busy").showModal();
+  const progressRequest = new AbortController();
+  if (options.items) showProgress(progressRequest.signal);
   try {
     if (!secret) throw new Error("Open the private link from the admin launcher.");
     const response = await fetch("/api/" + endpoint, {
@@ -191,6 +353,9 @@ async function update(endpoint, options, progress) {
       throw new Error("Dashboard unavailable. Check the local admin process.");
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail);
+    const reviewed = Array.from(chosen);
+    slots = data.slots_remaining;
+    chosen.clear();
     const rank = p => p.allowed ? 0 : p.kind === "instrument" ? 1 : p.kind === "unknown" ? 2 : 3;
     plugins = data.plugins.sort((a, b) => rank(a) - rank(b));
     $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
@@ -206,14 +371,17 @@ async function update(endpoint, options, progress) {
       $("#scanTime").textContent = "Scanned " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       render(plugins.find(p => p.path === current?.path && p.name === current?.name && p.alias === current?.alias));
     } else {
-      render(plugins.find(p => p.alias === options.alias), false);
+      const alias = options.items ? data.enabled[0] : options.alias;
+      render(plugins.find(p => p.alias === alias), false);
       const selected = $("tr[data-selected]");
       if (selected) selected.scrollIntoView({ block: "nearest" });
-      message((options.allow ? "Whitelisted " : "Removed ") + options.alias + ". Changes apply on the next render API request.");
+      if (options.items) batchResult(data, reviewed);
+      else message((options.allow ? "Whitelisted " : "Removed ") + options.alias + ". Changes apply on the next render API request.");
     }
   } catch (e) {
     message(e instanceof TypeError ? "Dashboard disconnected. Check the host launcher and reopen the private link." : e.message, true);
   } finally {
+    progressRequest.abort();
     $("#busy").close();
   }
 }
@@ -235,7 +403,10 @@ $("#full").onclick = () => scan(true);
 $("#standard").onclick = () => scan(false);
 $("#clear").onclick = resetFilters;
 $("#query").oninput = $("#kind").onchange = () => render();
-$("#alias").oninput = validate;
+$("#alias").oninput = () => {
+  current.draft = $("#alias").value;
+  validate();
+};
 $("#edit").onclick = () => {
   if (!validate()) return;
   const alias = $("#alias").value;

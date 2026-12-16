@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field, ValidationError
 
-from models import Alias, StrictModel
+from models import MAX_INSTRUMENTS, Alias, StrictModel
 from whitelist import Whitelist
 
 HOST = "127.0.0.1"
@@ -26,18 +26,25 @@ class Scan(StrictModel):
     full: bool = False
 
 
-class Change(StrictModel):
+class Selection(StrictModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{24}$")
     alias: Alias
+
+
+class Change(Selection):
     allow: bool
 
 
-async def payload(request: Request, model: type[StrictModel]):
+class BulkEnable(StrictModel):
+    items: list[Selection] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
+
+
+async def payload(request: Request, model: type[StrictModel], limit: int = 4096):
     if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
         raise HTTPException(415, "Send JSON")
     data = bytearray()
     async for piece in request.stream():
-        if len(data) + len(piece) > 4096:
+        if len(data) + len(piece) > limit:
             raise HTTPException(413, "Request too large")
         data.extend(piece)
     try:
@@ -102,6 +109,17 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
     async def change(request: Request):
         edit = await payload(request, Change)
         return await asyncio.to_thread(run, library.change, edit.id, edit.allow, edit.alias)
+
+    @app.post("/api/whitelist/enable")
+    async def enable(request: Request):
+        batch = await payload(request, BulkEnable, limit=8192)
+        items = [(item.id, item.alias) for item in batch.items]
+        return await asyncio.to_thread(run, library.enable_many, items)
+
+    @app.get("/api/whitelist/progress")
+    async def progress():
+        # Read only the immutable progress snapshot while the admin lock is held.
+        return library.checking
 
     @app.get("/")
     def index():

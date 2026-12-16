@@ -63,10 +63,19 @@
             <option value="effect">Effects</option>
             <option value="unknown">Unverified</option>
           </select>
+          <div class="batch-tools">
+            <button id="clearSelection" title="Clear selection" aria-label="Clear selection" hidden><svg><use href="#close"/></svg></button>
+            <button id="review" class="primary" disabled><svg><use href="#plus"/></svg>Enable selected<span id="selectedCount" hidden></span></button>
+          </div>
         </div>
         <div class="scroll">
           <table>
-            <thead><tr><th>Plugin</th><th>Type</th><th>Alias</th><th>Access</th></tr></thead>
+            <thead><tr><th>
+              <div class="identity">
+                <label class="pick"><input type="checkbox" id="checkAll" aria-label="Select available plugins in these results" disabled></label>
+                Plugin
+              </div>
+            </th><th>Type</th><th>Alias</th><th>Access</th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <div id="empty" class="empty" hidden>
@@ -76,7 +85,7 @@
             <button id="clear">Clear filters</button>
           </div>
         </div>
-        <footer><span id="count"></span><span id="scanTime"></span></footer>
+        <footer><span id="count"></span><span id="scanTime"></span><span id="slotCount" aria-live="polite" hidden></span></footer>
       </section>
       <aside class="panel" aria-label="Plugin details">
         <div class="detail-heading"><h2>Plugin details</h2><span class="format">VST3</span></div>
@@ -131,6 +140,22 @@
       <button data-close autofocus>Cancel</button>
       <button id="apply"></button>
     </div>
+  </dialog>
+  <dialog id="batch" aria-labelledby="batchTitle">
+    <h2 id="batchTitle">Enable selected instruments</h2>
+    <p>Review the aliases and locations. Each check runs native code on this PC. Only approve installations you trust.</p>
+    <ul id="reviewList"></ul>
+    <p id="batchHint" role="status"></p>
+    <div class="actions">
+      <button data-close autofocus>Cancel</button>
+      <button id="enable" class="primary">Check and enable</button>
+    </div>
+  </dialog>
+  <dialog id="issues" aria-labelledby="issuesTitle">
+    <h2 id="issuesTitle">Some plugins could not be enabled</h2>
+    <p id="summary"></p>
+    <ul id="failed"></ul>
+    <div class="actions"><button data-close autofocus>Done</button></div>
   </dialog>
   <dialog id="busy" aria-labelledby="progress">
     <svg><use href="#refresh"/></svg><h2 id="progress">Scanning plugins…</h2>

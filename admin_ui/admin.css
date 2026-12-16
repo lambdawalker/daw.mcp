@@ -67,10 +67,18 @@ nav button[aria-pressed=true]::after { content: ""; position: absolute; inset: a
 nav span, .format { font-size: 11px; line-height: 19px; border-radius: 5px; padding: 0 6px; background: #2b2f35; font-weight: 600; }
 nav button[aria-pressed=true] span { background: #203f37; }
 .filters { padding: 16px 19px; gap: 12px; }
-.search { position: relative; flex: 1; }
+.search { position: relative; flex: 1; min-width: 0; }
 .search svg { position: absolute; left: 12px; top: 11px; color: var(--muted); }
 #query { padding-left: 38px; }
 select { width: 148px; }
+.batch-tools { display: flex; gap: 7px; font-size: 13px; }
+#clearSelection { width: 34px; padding: 0; }
+#selectedCount { padding: 0 5px; font-size: 12px; background: #052d2530; border-radius: 5px; }
+.pick { display: grid; place-items: center; flex: none; margin: 0 -4px; width: 25px; height: 32px; cursor: pointer; }
+.pick input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.pick input:disabled { cursor: default; opacity: .35; }
+.pick:empty { cursor: inherit; }
+tbody tr:has(input:checked) td { background: #1b302e; }
 .scroll { overflow: auto; flex: 1; scrollbar-color: #40464e transparent; scrollbar-width: thin; }
 table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; font-size: 13px; }
 th { text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; background: #202328; color: var(--muted); height: 36px; position: sticky; top: 0; z-index: 1; border-block: 1px solid var(--line); }
@@ -81,6 +89,7 @@ th:nth-child(3) { width: 20%; }
 th:last-child { width: 150px; }
 td { border-bottom: 1px solid #2a2e34; height: 64px; color: #c4cbd4; }
 tr[data-selected] td { background: #1b312e; }
+.library:has(#review:enabled) tr[data-selected]:not(:has(input:checked)) td { background: #20272a; }
 tr[data-selected] td:first-child { box-shadow: inset 3px 0 var(--accent); }
 tbody tr { cursor: pointer; }
 tbody tr:hover { background: #22262c; }
@@ -134,6 +143,18 @@ dialog p code { display: inline; }
 dialog .actions { justify-content: flex-end; margin-top: 24px; flex-wrap: wrap; }
 ul, #confirmPath { margin: 12px 0; padding: 12px; background: var(--bg); border-radius: 6px; list-style: none; max-height: 28vh; overflow: auto; }
 li + li { margin-top: 8px; }
+#batch { width: min(95vw, 680px); }
+#reviewList { padding: 0; max-height: 48dvh; }
+#reviewList li { display: grid; grid-template-columns: minmax(0, 1fr) 185px; align-items: center; gap: 16px; padding: 14px 16px; margin: 0; }
+#reviewList li + li { border-top: 1px solid var(--line); }
+#reviewList strong, #failed strong, #progress { overflow-wrap: anywhere; }
+#reviewList small { color: var(--muted); margin-left: 8px; }
+#reviewList small.unknown, #batchHint.invalid { color: var(--warning); }
+#reviewList input { font-family: Consolas, monospace; }
+#reviewList input[aria-invalid=true] { border-color: var(--warning); }
+#reviewList input:read-only { color: var(--muted); }
+#batchHint, #failed p { margin-top: 4px; font-size: 13px; }
+#failed li + li { border-top: 1px solid var(--line); padding-top: 10px; }
 #busy { text-align: center; width: min(90vw, 340px); padding: 32px; }
 #busy svg { color: var(--accent); width: 26px; height: 26px; animation: spin 1.2s linear infinite; }
 #busy h2 { margin-top: 12px; font-size: 16px; }
@@ -157,14 +178,20 @@ li + li { margin-top: 8px; }
   .title p { font-size: 13px; }
   #audio, th:nth-child(3), td:nth-child(3), .chevron { display: none; }
   .local { margin-left: auto; border: 0; padding: 0; }
-  .filters { padding: 12px; gap: 7px; }
-  #query::placeholder { text-overflow: ellipsis; }
+  .filters { padding: 12px; gap: 7px; flex-wrap: wrap; }
+  .batch-tools { width: 100%; }
+  .batch-tools:has(button#review:disabled) { display: none; }
+  #review { flex: 1; }
+  #reviewList li { grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 12px; }
+  #batch { padding: 18px; }
+  #query { text-overflow: ellipsis; }
   select { width: 107px; padding: 0 6px; font-size: 12px; }
   nav { gap: 17px; }
   nav button { height: 48px; }
   th:last-child { width: 120px; }
   th:first-child, td:first-child { padding-left: 12px; }
   .identity { gap: 9px; }
+  .pick { margin: 0 -3px; }
   footer { padding: 10px 12px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) { #busy svg { animation: none; } }

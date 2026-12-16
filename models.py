@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 CONFIG_FILE = Path(__file__).resolve().with_name("config.yaml")
 MAX_MIDI_BYTES = 1_048_576
 MAX_TRACKS = 256
+MAX_INSTRUMENTS = 64
 
 Alias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")]
 ParamName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")]
@@ -139,7 +140,7 @@ class Settings(StrictModel):
     max_saved_bytes: int = Field(default=1_073_741_824, ge=0)
     max_saved_files: int = Field(default=256, ge=0)
     master: Master = Field(default_factory=Master)
-    instruments: dict[Alias, Instrument] = Field(max_length=64)
+    instruments: dict[Alias, Instrument] = Field(max_length=MAX_INSTRUMENTS)
     disabled_instruments: dict[Alias, Instrument] = Field(default_factory=dict)
     _source_stamp: tuple[int, int, int] | None = PrivateAttr(default=None)
 
