@@ -2,6 +2,7 @@
 
 import logging
 import math
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,12 +53,20 @@ def _displayable(text: str) -> bool:
 def inspect_parameters(plugin: VST3Plugin) -> dict[str, Parameter]:
     """Expose plain values only. Never forward raw metadata, objects or instance attributes."""
     result = {}
+    reserved = set(dir(type(plugin))) | {
+        "bypass",
+        "factory_presets",
+        "program",
+        "preset",
+        "raw_state",
+        "preset_data",
+    }
     for name, parameter in plugin.parameters.items():
         if (
             not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", name)
-            or name in dir(type(plugin))
-            or name
-            in {"bypass", "factory_presets", "program", "preset", "raw_state", "preset_data"}
+            or name in reserved
+            or not getattr(parameter, "is_automatable", True)
+            or getattr(parameter, "is_meta_parameter", False)
         ):
             continue
         try:
@@ -110,7 +119,16 @@ def apply_values(plugin: VST3Plugin, values: Parameters) -> None:
 
 
 def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
-    plugin = VST3Plugin(spec.vst3, plugin_name=spec.plugin_name)
+    path = Path(spec.vst3)
+    # On Windows a .vst3 can be a file or a bundle. Some JUCE scanners
+    # require the exact x64 module inside the configured bundle.
+    if os.name == "nt" and path.is_dir():
+        module = path / "Contents" / "x86_64-win" / path.name
+        if module.is_file():
+            if not module.resolve().is_relative_to(path.resolve()):
+                raise ValueError("VST3 module outside its configured bundle")
+            path = module
+    plugin = VST3Plugin(str(path), plugin_name=spec.plugin_name)
     if not plugin.is_instrument:
         raise ValueError("Configured VST3 is not an instrument")
     if spec.preset:
