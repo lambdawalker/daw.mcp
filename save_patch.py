@@ -23,23 +23,16 @@ def capture_patch(instrument_id: str, overwrite: bool = False) -> Path:
     if not state:
         raise ValueError("The plugin returned empty state")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
-        temp = Path(temporary.name)
-        try:
-            temporary.write(state)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        except BaseException:
-            temporary.close()
-            temp.unlink(missing_ok=True)
-            raise
-    try:
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        temp = Path(staging) / "capture.vststate"
+        with temp.open("xb") as file:
+            file.write(state)
+            file.flush()
+            os.fsync(file.fileno())
         if overwrite:
             temp.replace(target)
         else:
             os.link(temp, target)  # Exclusive publication on NTFS, even if another capture won.
-    finally:
-        temp.unlink(missing_ok=True)
     return target
 
 

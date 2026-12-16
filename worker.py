@@ -30,9 +30,7 @@ def _serve(pipe: Connection, settings: Settings) -> None:
         try:
             # Only the host sends Python objects on this private pipe.
             request = pipe.recv()
-        except EOFError:
-            return
-        if request is None:
+        except (EOFError, OSError):
             return
         try:
             wav, metrics = engine.render(*request)
@@ -93,9 +91,9 @@ class RenderWorker:
             except TimeoutError:
                 self.close()
                 raise
+            except InvalidRender:
+                raise
             except (EOFError, OSError, ValueError) as exc:
-                if isinstance(exc, InvalidRender):
-                    raise
                 self.close()
                 raise WorkerUnavailable from exc
 

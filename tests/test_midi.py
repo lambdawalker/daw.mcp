@@ -70,6 +70,13 @@ class MidiTest(unittest.TestCase):
             with self.subTest(invalid=invalid[:32]), self.assertRaises(InvalidRender):
                 self.parse(invalid, instrument_id="piano")
 
+    def test_simultaneous_messages_are_bounded_per_route(self):
+        controls = [Message("control_change", control=i, value=60) for i in range(100)]
+        data = smf(controls, melody(1))
+        self.parse(data, channels={"0": "piano", "1": "bass"})
+        with self.assertRaisesRegex(InvalidRender, "simultaneous"):
+            self.parse(data, instrument_id="piano")
+
     def test_limits_and_empty_routes(self):
         for limits, options in [
             ({"max_events": 2}, {"instrument_id": "piano"}),

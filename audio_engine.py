@@ -20,6 +20,7 @@ from midi import Event, InvalidRender, parse_midi
 from models import Instrument, Parameters, Part, RenderOptions, Settings
 
 log = logging.getLogger(__name__)
+SILENCE_PEAK = 1e-4
 EFFECTS = {"reverb": pb.Reverb, "compressor": pb.Compressor, "gain": pb.Gain}
 
 
@@ -43,7 +44,7 @@ def analyze(audio: np.ndarray, sample_rate: int, pre_peak: float) -> dict:
     maximum = peak(audio)
     energy = np.einsum("ij,ij->", audio, audio, dtype=np.float64)
     rms = math.sqrt(float(energy) / audio.size)
-    silent = maximum < 1e-4
+    silent = maximum < SILENCE_PEAK
     return {
         "pre_limiter_peak_dbfs": dbfs(pre_peak),
         "clipped_before_limiting": pre_peak > 1.0,
@@ -174,6 +175,7 @@ class AudioEngine:
         rate = self.settings.sample_rate
         mix = np.zeros((2, score.frames), dtype=np.float32)
         used = set()
+        silent_parts = []
         for part, messages in score.parts:
             alias = part.instrument_id
             slot = self.slots[alias]
@@ -181,6 +183,8 @@ class AudioEngine:
                 slot.reset()
             used.add(alias)
             audio = slot.synthesize(messages, options.parameters.get(alias, {}), score.frames, rate)
+            if len(score.parts) > 1 and peak(audio) < SILENCE_PEAK:
+                silent_parts.append(alias)
             mix_part(mix, audio, part)
             del audio  # Keep only the running stereo sum between routes.
 
@@ -191,6 +195,8 @@ class AudioEngine:
         if maximum > self.ceiling:
             mix *= self.ceiling / maximum
         metrics = analyze(mix, rate, pre_peak)
+        if silent_parts:
+            metrics["warnings"].append("Near-silent routes: " + ", ".join(silent_parts))
         output = io.BytesIO()
         with AudioFile(
             output, "w", rate, 2, bit_depth=self.settings.bit_depth, format="wav"

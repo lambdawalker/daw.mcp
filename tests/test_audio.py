@@ -102,6 +102,15 @@ class AudioTest(unittest.TestCase):
         self.assertIsNone(silence["rms_dbfs"])
         json.dumps(silence, allow_nan=False)
 
+    def test_silent_instrument_warns_even_when_the_mix_is_audible(self):
+        options = RenderOptions(
+            channels={"0": "piano", "1": "bass"},
+            parameters={"bass": {"dynamics": 0}},
+        )
+        _, metrics = self.engine.render(ensemble(), options)
+        self.assertFalse(metrics["silent"])
+        self.assertIn("bass", metrics["warnings"][0])
+
     def test_degraded_catalog(self):
         with (
             patch(
@@ -116,6 +125,19 @@ class AudioTest(unittest.TestCase):
 
 
 class PatchTest(unittest.TestCase):
+    def test_configuration_must_be_unambiguous(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "config.yaml"
+            for spec in (
+                "  piano: {vst3: a.vst3}\n  piano: {vst3: b.vst3}",
+                "  piano: {vst3: a.dll}",
+                "  piano: {vst3: a.vst3, preset: a.vstpreset, state: a.vststate}",
+                "  piano: {vst3: a.vst3, fx: [{type: other}]}",
+            ):
+                config.write_text("instruments:\n" + spec, encoding="utf-8")
+                with self.subTest(spec=spec), self.assertRaises(ValueError):
+                    read_config(config)
+
     def test_config_and_patch_round_trip(self):
         self.assertEqual(len(read_config(Path("config.example.yaml")).instruments), 4)
         with tempfile.TemporaryDirectory() as temp:

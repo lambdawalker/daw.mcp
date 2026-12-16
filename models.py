@@ -141,8 +141,17 @@ class Settings(StrictModel):
     instruments: dict[Alias, Instrument] = Field(min_length=1, max_length=64)
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError(f"Duplicate configuration key near line {node.start_mark.line + 1}")
+        return mapping
+
+
 def read_config(path: Path = CONFIG_FILE) -> Settings:
-    settings = Settings.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ConfigLoader)
+    settings = Settings.model_validate(data)
     for spec in settings.instruments.values():
         for field in ("vst3", "state", "preset"):
             value = getattr(spec, field)

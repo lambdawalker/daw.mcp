@@ -141,7 +141,13 @@ def parse_midi(data: bytes, options: RenderOptions, settings: Settings) -> Score
         if None in routes:
             key = None
         if key in routes:
-            events[key].append((bytes(message.bytes()), elapsed / scale))
+            timestamp = elapsed / scale
+            part = events[key]
+            # Pedalboard's delta-time heuristic rejects a sequence with >100
+            # messages at the same timestamp. Check before any native calls.
+            if len(part) >= 100 and part[-100][1] == timestamp:
+                raise InvalidRender("More than 100 simultaneous MIDI events on one route")
+            part.append((bytes(message.bytes()), timestamp))
 
     active = [(routes[k], messages) for k, messages in events.items() if messages]
     if not active:

@@ -14,7 +14,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import server
-from models import Settings
+from instruments import open_instrument
+from models import Instrument, Settings
 from tests.fixtures import ensemble, melody, smf
 
 
@@ -22,12 +23,21 @@ from tests.fixtures import ensemble, melody, smf
 class NativeTest(unittest.TestCase):
     def test_process_render_and_state_isolation(self):
         vst = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # Capture a real DSP snapshot without requiring an interactive desktop.
+        piano = open_instrument(
+            Instrument(vst3=vst, plugin_name="mda Piano", defaults={"envelope_decay": 40.0})
+        )
+        piano([], duration=0.1, sample_rate=44100, reset=False)
+        state = temp / "piano.vststate"
+        state.write_bytes(piano.raw_state)
+        del piano
         cfg = Settings(
             instruments={
                 "piano": {
                     "vst3": vst,
                     "plugin_name": "mda Piano",
-                    "defaults": {"envelope_decay": 40.0},
+                    "state": str(state),
                     "fx": [{"type": "reverb"}],
                     "expose": ["envelope_decay"],
                 },
@@ -38,8 +48,7 @@ class NativeTest(unittest.TestCase):
         token = secrets.token_urlsafe(32)
         self.enterContext(patch.dict(os.environ, DAW_API_TOKEN=token))
         self.enterContext(patch.object(server, "read_config", return_value=cfg))
-        temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(server, "AIRLOCK", temp))
+        self.enterContext(patch.object(server, "AIRLOCK", temp / "renders"))
         client = self.enterContext(
             TestClient(server.app, headers={"Authorization": f"Bearer {token}"})
         )
@@ -69,7 +78,7 @@ class NativeTest(unittest.TestCase):
         )
         self.assertEqual(result.status_code, 200)
         saved = result.json()
-        with wave.open(io.BytesIO((temp / saved["filename"]).read_bytes())) as audio:
+        with wave.open(io.BytesIO((temp / "renders" / saved["filename"]).read_bytes())) as audio:
             self.assertEqual(audio.getnframes(), 88200)
             self.assertEqual(audio.getnframes(), saved["metrics"]["frames"])
             self.assertEqual(audio.getnchannels(), 2)

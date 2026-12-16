@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import binascii
 import json
 import logging
 import os
@@ -78,12 +77,9 @@ app = FastAPI(
 async def health(request: Request):
     worker = request.app.state.worker
     loaded = [key for key, info in worker.catalog.items() if info["loaded"]] if worker.alive else []
+    status = "ok" if len(loaded) == len(worker.catalog) else "degraded"
     return {
-        "status": "ok"
-        if len(loaded) == len(worker.catalog)
-        else "degraded"
-        if loaded
-        else "unavailable",
+        "status": status if loaded else "unavailable",
         "sample_rate": request.app.state.settings.sample_rate,
         "loaded_instruments": loaded,
     }
@@ -174,7 +170,7 @@ async def parse_request(request: Request, settings: Settings) -> tuple[bytes, Re
         return data, RenderOptions.model_validate(config)
     except ValidationError:
         raise HTTPException(422, "Invalid routing, mix or parameter options") from None
-    except (ValueError, RecursionError, binascii.Error, MultiPartException, MultipartParseError):
+    except (ValueError, RecursionError, MultiPartException, MultipartParseError):
         raise HTTPException(400, "Malformed request") from None
 
 
