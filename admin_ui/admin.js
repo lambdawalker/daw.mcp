@@ -19,6 +19,16 @@ let current;
 let filter = "all";
 let full = false;
 let operation;
+let revision = 0;
+let serial = 0;
+let pending = new Map();
+const sending = new Map();
+const jobFor = p => pending.get(p.id) || sending.get(p.id);
+const selectable = p => filters.available(p) && !jobFor(p);
+const checkLabels = {
+  queued: "Queued", checking: "Checking", passed: "Passed", enabled: "Enabled",
+  failed: "Failed", removing: "Removing",
+};
 
 function node(tag, text, className) {
   const item = document.createElement(tag);
@@ -69,6 +79,8 @@ function accessLabel(p) {
 }
 
 function status(p) {
+  const job = jobFor(p);
+  if (job) return node("span", checkLabels[job.status], "status " + job.status);
   const state = !p.present ? " missing" : p.allowed ? " allowed" : "";
   return node("span", accessLabel(p), "status" + state);
 }
@@ -127,6 +139,10 @@ function suggest(name) {
   const base = (/^[a-z]/.test(slug) ? slug : "vst-" + slug).slice(0, 42);
   let alias = base;
   const pending = new Set(Array.from(chosen, p => p.draft));
+  for (const plugin of plugins) {
+    const job = jobFor(plugin);
+    if (job) pending.add(job.alias);
+  }
   for (let i = 2; pending.has(alias) || plugins.some(p => p.alias === alias); i++) alias = base + "-" + i;
   return alias;
 }
@@ -134,7 +150,7 @@ function suggest(name) {
 function aliasError(p, alias) {
   if (!/^[a-z][a-z0-9_-]{0,47}$/.test(alias))
     return "Start with a lowercase letter. Use a–z, 0–9, underscores or hyphens.";
-  if (plugins.some(other => other !== p && other.alias === alias))
+  if (plugins.some(other => other !== p && (other.alias === alias || jobFor(other)?.alias === alias)))
     return "This alias is already reserved. Choose another.";
   return "";
 }
@@ -143,6 +159,12 @@ function validate() {
   const alias = $("#alias").value;
   const p = current;
   let error = "";
+  if (jobFor(p)) {
+    $("#edit").disabled = true;
+    $("#hint").textContent = "See Instrument checks for progress.";
+    $("#hint").className = "";
+    return false;
+  }
   if (!p.allowed) {
     if (!p.present) error = "Plugin files are missing. Restore the installation and rescan.";
     else if (p.kind === "effect") error = "Effects are listed for reference. Only instruments can receive MIDI.";
@@ -166,7 +188,7 @@ function select(p, scroll = false) {
   const previous = $("tr[data-current]");
   if (previous) {
     previous.removeAttribute("data-current");
-    previous.querySelector(".chevron").remove();
+    previous.querySelector(".chevron")?.remove();
     previous.querySelector("button").removeAttribute("aria-current");
   }
   const row = document.getElementById(p.id);
@@ -176,15 +198,20 @@ function select(p, scroll = false) {
   arrow.classList.add("chevron");
   row.lastElementChild.append(arrow);
   $("#name").textContent = p.name;
-  $("#vendor").textContent = [p.vendor || "Unknown vendor", p.version && "v" + p.version].filter(Boolean).join("  ·  ");
+  $("#vendor").textContent = [p.info?.category, p.vendor, p.version && "v" + p.version].filter(Boolean).join("  ·  ") || "Unknown vendor";
+  $("#description").hidden = !p.info;
+  $("#description").textContent = p.info?.description ?? "";
   $("#type").textContent = kinds[p.kind];
   $("#status").replaceChildren(status(p));
   $("#aliasBox").hidden = !p.alias && p.kind === "effect";
-  $("#alias").value = aliasFor(p);
-  $("#alias").readOnly = Boolean(p.alias);
+  const job = jobFor(p);
+  const value = job?.alias ?? aliasFor(p);
+  if ($("#alias").value !== value) $("#alias").value = value;
+  $("#alias").readOnly = Boolean(p.alias || job);
   $("#path").textContent = p.path;
   $("#edit").className = p.allowed ? "danger" : "primary";
   $("#edit").replaceChildren(icon(p.allowed ? "minus" : "plus"), p.allowed ? "Remove from whitelist" : "Add to whitelist");
+  if (job) $("#edit").textContent = checkLabels[job.status];
   $("#edit").hidden = !p.allowed && p.kind === "effect";
   validate();
   if (scroll && matchMedia("(max-width: 920px) and (hover: none)").matches) $("aside").scrollIntoView();
@@ -194,24 +221,38 @@ function pluginRow(p) {
   const row = node("tr");
   row.id = p.id;
   const identity = node("div", undefined, "identity");
-  const tile = node("span", undefined, "tile " + p.kind);
-  tile.append(icon(p.kind));
+  const tile = node("span", undefined, "tile " + p.kind + (p.info ? " catalog" : ""));
+  if (p.info) {
+    const ns = "http://www.w3.org/2000/svg";
+    const graphic = document.createElementNS(ns, "svg");
+    graphic.setAttribute("viewBox", "0 0 24 24");
+    graphic.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", p.info.icon);
+    graphic.append(path);
+    tile.append(graphic);
+  } else tile.append(icon(p.kind));
   const name = node("button", p.name);
-  name.title = p.name;
+  name.title = p.info ? p.name + " · " + p.info.description : p.name;
   const labels = node("div");
-  labels.append(name, node("small", p.vendor || "Unknown vendor"));
+  labels.append(name, node("small", p.vendor || p.info?.category || "Unknown vendor"));
   identity.append(tile, labels);
-  const alias = node("span", p.alias || "—", "alias");
-  alias.title = p.alias || "";
+  const alias = node("span", jobFor(p)?.alias ?? p.alias ?? "—", "alias");
+  alias.title = alias.textContent;
   for (const value of [identity, kinds[p.kind], alias, status(p)]) {
     const cell = node("td");
     cell.append(value);
     row.append(cell);
   }
   row.addEventListener("click", event => {
+    if (jobFor(p)) return;
     name.focus({ preventScroll: true });
     choose(p, event);
   });
+  if (jobFor(p)) {
+    row.dataset.pending = jobFor(p).status;
+    name.disabled = true;
+  }
   return row;
 }
 
@@ -225,7 +266,7 @@ function render(preferred = current, resetScroll = true) {
   finishDrag();
   dismissMenu();
   const results = plugins.filter(p => filters[filter](p) && (!kind || p.kind === kind)
-    && [p.name, p.vendor, p.alias, p.path].some(s => s?.toLowerCase().includes(query)));
+    && [p.name, p.vendor, p.alias, p.path, p.info?.category].some(s => s?.toLowerCase().includes(query)));
   displayed = results;
   $("#rows").replaceChildren(...results.map(pluginRow));
   if (resetScroll) $(".scroll").scrollTop = 0;
@@ -235,7 +276,7 @@ function render(preferred = current, resetScroll = true) {
   $("#clear").hidden = !plugins.length;
   $("#count").textContent = results.length + " of " + plugins.length + " plugins";
   select(results.includes(preferred) ? preferred : results[0]);
-  visible = results.filter(filters.available);
+  visible = results.filter(selectable);
   if (!visible.includes(anchor)) anchor = null;
   syncSelection();
 }
@@ -273,12 +314,12 @@ function applySelection(items) {
 function range(from, to) {
   const start = displayed.indexOf(from);
   const end = displayed.indexOf(to);
-  const span = displayed.slice(Math.min(start, end), Math.max(start, end) + 1).filter(filters.available);
+  const span = displayed.slice(Math.min(start, end), Math.max(start, end) + 1).filter(selectable);
   return start <= end ? span : span.reverse();
 }
 
 function choose(p, event) {
-  const canSelect = filters.available(p) && slots > 0;
+  const canSelect = selectable(p) && slots > 0;
   const add = additive(event) || (canSelect && event.pointerType === "touch");
   if (canSelect) {
     if (event.shiftKey && anchor) {
@@ -358,7 +399,9 @@ scrollArea.addEventListener("keydown", event => {
     const row = event.target.closest("#rows tr");
     if (!row) return;
     event.preventDefault();
-    const next = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
+    const direction = event.key === "ArrowDown" ? "nextElementSibling" : "previousElementSibling";
+    let next = row[direction];
+    while (next?.hasAttribute("data-pending")) next = next[direction];
     if (!next) return;
     next.querySelector("button").focus();
     if (!additive(event) || event.shiftKey) choose(displayed[next.sectionRowIndex], event);
@@ -373,7 +416,7 @@ rows.addEventListener("pointerdown", event => {
   if (event.button !== 0 || event.pointerType !== "mouse" || !slots) return;
   const row = event.target.closest("tr");
   const start = row && displayed[row.sectionRowIndex];
-  if (!start || !filters.available(start)) return;
+  if (!start || !selectable(start)) return;
   drag = {
     id: event.pointerId, origin: event.clientY,
     from: event.shiftKey && anchor ? anchor : start,
@@ -439,7 +482,8 @@ rows.addEventListener("contextmenu", event => {
   if (!row || !rowMenu.showPopover || event.shiftKey) return;
   event.preventDefault();
   const p = displayed[row.sectionRowIndex];
-  if (!chosen.has(p) && filters.available(p) && slots) {
+  if (jobFor(p)) return;
+  if (!chosen.has(p) && selectable(p) && slots) {
     anchor = p;
     applySelection([p]);
   }
@@ -475,6 +519,36 @@ function dismissMenu() {
 scrollArea.addEventListener("scroll", dismissMenu);
 window.addEventListener("resize", dismissMenu);
 window.addEventListener("scroll", dismissMenu);
+
+const parallelChecks = $("#parallelChecks");
+const checksKey = "daw.mcp.parallelChecks";
+
+function configureChecks({ cores, auto, max_manual }) {
+  let saved = parallelChecks.value;
+  if (!saved) {
+    try { saved = localStorage.getItem(checksKey); } catch { /* Storage may be disabled. */ }
+  }
+  parallelChecks.disabled = false;
+  parallelChecks.replaceChildren(new Option("Auto (" + auto + ")", "auto"));
+  for (let n = 1; n <= max_manual; n++) {
+    const option = new Option(n === 1 ? "1 (serial)" : String(n), String(n));
+    option.selected = option.value === saved;
+    parallelChecks.add(option);
+  }
+  $("#parallelHint").textContent = "Auto uses 60% of " + cores + (cores === 1 ? " available core." : " available cores.");
+}
+
+parallelChecks.onchange = async () => {
+  if (pending.size) {
+    try {
+      applyView(await request("whitelist/parallel", { parallel_checks: limitChoice() }));
+    } catch (e) {
+      message(e.message, true);
+      return;
+    }
+  }
+  try { localStorage.setItem(checksKey, parallelChecks.value); } catch { /* Keep this session's choice. */ }
+};
 
 function checkAliases() {
   const counts = new Map();
@@ -531,96 +605,170 @@ $("#enable").onclick = () => {
   if (!checkAliases()) return;
   const items = Array.from(chosen, p => ({ id: p.id, alias: aliasFor(p) }));
   $("#batch").close();
-  update("whitelist/enable", { items }, "Checking selected plugins…");
+  submit(items);
 };
 
-async function showProgress(signal) {
-  try {
-    const response = await fetch("/api/whitelist/progress", {
-      headers: { Authorization: "Bearer " + secret }, signal, redirect: "error",
-    });
-    if (response.ok) {
-      const step = await response.json();
-      if (step && !signal.aborted)
-        $("#progress").textContent = "Checking " + step.index + " of " + step.total + " · " + step.alias;
+const limitChoice = () => parallelChecks.value === "auto" ? null : Number(parallelChecks.value);
+let timer;
+let lastReport;
+
+function drawReport(work) {
+  const signature = JSON.stringify(work);
+  if (signature === lastReport) return;
+  lastReport = signature;
+  const busy = pending.size > 0;
+  const { total, completed, active, failed } = work;
+  $("#checks").classList.toggle("working", busy);
+  $("#workState").textContent = busy ? "Working" : "Idle";
+  $("#progress").textContent = total ? completed + " of " + total + " checked" : "No checks yet";
+  $("#percent").textContent = (total ? Math.floor(completed * 100 / total) : 0) + "%";
+  $("#checkBar").max = total || 1;
+  $("#checkBar").value = completed;
+  $("#checkCounts").textContent = busy
+    ? active.length + " running · " + (total - completed - active.length) + " queued · " + failed + " failed"
+    : total ? (total - failed) + " enabled · " + failed + " failed" : "Select instruments to start checking.";
+
+  const rank = { checking: 0, queued: 1, failed: 2, passed: 3, enabled: 4 };
+  const entries = work.items.slice().sort((a, b) => rank[a.status] - rank[b.status]);
+  $("#activeChecks").replaceChildren(...entries.map(item => {
+    const li = node("li");
+    li.dataset.state = item.status;
+    const mark = node("span", undefined, "work-icon");
+    if (item.status !== "checking") {
+      mark.append(icon(item.status === "queued" ? "clock" : item.error ? "warning" : "check"));
     }
+    li.append(mark, node("strong", item.name), node("small", checkLabels[item.status]), node("code", item.alias));
+    if (item.error) li.append(node("p", item.error));
+    return li;
+  }));
+}
+
+async function request(endpoint, options) {
+  if (!secret) throw new Error("Open the private link from the admin launcher.");
+  const headers = { Authorization: "Bearer " + secret };
+  if (options) headers["Content-Type"] = "application/json";
+  else headers["X-Catalog-Revision"] = String(revision);
+  const response = await fetch("/api/" + endpoint, {
+    method: options ? "POST" : "GET", headers, body: JSON.stringify(options), redirect: "error",
+  });
+  if (response.status === 401) sessionStorage.removeItem("admin");
+  if (!response.headers.get("Content-Type")?.includes("application/json"))
+    throw new Error("Dashboard unavailable. Check the local admin process.");
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail);
+  return data;
+}
+
+// Change only affected rows during a check. Leave unrelated input, focus and scrolling alone.
+function syncBusyRows() {
+  for (const p of displayed) {
+    const row = document.getElementById(p.id);
+    if (row.dataset.pending === jobFor(p)?.status) continue;
+    row.replaceWith(pluginRow(p));
+    if (current === p) select(p);
+  }
+  visible = displayed.filter(selectable);
+  if (!visible.includes(anchor)) anchor = null;
+  for (const p of chosen) {
+    if (!selectable(p) || !plugins.includes(p)) chosen.delete(p);
+  }
+  syncSelection();
+  if (current) validate();
+}
+
+function loadCatalog(data, reset) {
+  const old = new Map(plugins.map(p => [p.id, p]));
+  if (reset) chosen.clear();
+  const rank = p => p.allowed ? 0 : p.kind === "instrument" ? 1 : p.kind === "unknown" ? 2 : 3;
+  plugins = data.plugins.map(p => {
+    if (!reset && old.has(p.id)) return old.get(p.id);
+    p.info = pluginInfo(p.name);
+    return p;
+  }).sort((a, b) => rank(a) - rank(b));
+  configureChecks(data.check_limits);
+  $("#export").disabled = !plugins.length;
+  $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
+  $("#roots").replaceChildren(...data.folders.map(folder => {
+    const li = node("li");
+    li.append(node("code", folder));
+    return li;
+  }));
+  $("#skipped").textContent = data.skipped ? "Inaccessible entries skipped: " + data.skipped : "";
+  $("#driveHelp").hidden = $("#full").hidden = !data.can_scan_drives;
+  const preferred = plugins.includes(current) ? current
+    : plugins.find(p => p.path === current?.path && p.name === current?.name);
+  const focusId = document.activeElement.closest("#rows tr")?.id;
+  render(preferred, reset);
+  if (focusId) document.getElementById(focusId)?.querySelector("button").focus({ preventScroll: true });
+}
+
+function applyView(data, scan = false) {
+  // A progress poll can arrive after a more recent edit response.
+  if (data.serial < serial) return;
+  serial = data.serial;
+  const reset = scan && !pending.size && !sending.size;
+  pending = new Map(data.work.items.filter(i => i.pending).map(i => [i.id, i]));
+  slots = data.slots_remaining;
+  if (data.plugins && (scan || data.revision !== revision)) {
+    revision = data.revision;
+    loadCatalog(data, reset);
+  }
+  syncBusyRows();
+  drawReport(data.work);
+  clearTimeout(timer);
+  if (pending.size) timer = setTimeout(poll, 450);
+}
+
+async function poll() {
+  try {
+    applyView(await request("whitelist/progress"));
   } catch {
-    // The original request reports errors. Progress is optional.
+    // The host continues processing if a poll or a browser session is interrupted.
+    lastReport = null;
+    $("#checkCounts").textContent = "Waiting for the host. Retrying…";
+    clearTimeout(timer);
+    timer = setTimeout(poll, 1500);
   }
-  if (!signal.aborted) setTimeout(() => showProgress(signal), 800);
 }
 
-function batchResult(data, reviewed) {
-  const failed = Object.entries(data.failed);
-  const summary = "Enabled " + data.enabled.length + " of " + reviewed.length + (reviewed.length === 1 ? " selected plugin." : " selected plugins.");
-  if (failed.length) {
-    $("#issuesTitle").textContent = failed.length === 1 ? "One plugin could not be enabled" : "Some plugins could not be enabled";
-    $("#summary").textContent = summary;
-    $("#failed").replaceChildren(...failed.map(([alias, reason]) => {
-      const row = node("li");
-      const plugin = reviewed.find(p => aliasFor(p) === alias);
-      row.append(node("strong", plugin.name + " · " + alias), node("code", plugin.path), node("p", reason));
-      return row;
-    }));
-    $("#issues").showModal();
-  }
-  message(summary + (data.enabled.length ? " Changes apply on the next render API request." : ""), !data.enabled.length);
-}
-
-async function update(endpoint, options, progress) {
+async function submit(items, remove = false) {
+  if (items.some(item => pending.has(item.id) || sending.has(item.id))) return;
   message("");
-  $("#progress").textContent = progress;
-  $("#busy").showModal();
-  const progressRequest = new AbortController();
-  if (options.items) showProgress(progressRequest.signal);
+  for (const item of items) sending.set(item.id, { ...item, status: remove ? "removing" : "queued" });
+  syncBusyRows();
   try {
-    if (!secret) throw new Error("Open the private link from the admin launcher.");
-    const response = await fetch("/api/" + endpoint, {
-      method: "POST", headers: { Authorization: "Bearer " + secret, "Content-Type": "application/json" },
-      body: JSON.stringify(options), redirect: "error",
-    });
-    if (response.status === 401) sessionStorage.removeItem("admin");
-    if (!response.headers.get("Content-Type")?.includes("application/json"))
-      throw new Error("Dashboard unavailable. Check the local admin process.");
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail);
-    const reviewed = Array.from(chosen);
-    slots = data.slots_remaining;
-    chosen.clear();
-    const rank = p => p.allowed ? 0 : p.kind === "instrument" ? 1 : p.kind === "unknown" ? 2 : 3;
-    plugins = data.plugins.sort((a, b) => rank(a) - rank(b));
-    $("#export").disabled = !plugins.length;
-    $("#audio").textContent = (data.sample_rate / 1000) + " kHz  ·  " + data.bit_depth + " bit";
-    $("#roots").replaceChildren(...data.folders.map(folder => {
-      const li = node("li");
-      li.append(node("code", folder));
-      return li;
-    }));
-    $("#skipped").textContent = data.skipped ? "Inaccessible entries skipped: " + data.skipped : "";
-    $("#driveHelp").hidden = $("#full").hidden = !data.can_scan_drives;
-    if (endpoint === "scan") {
-      full = options.full;
-      $("#scanTime").textContent = "Scanned " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      render(plugins.find(p => p.path === current?.path && p.name === current?.name && p.alias === current?.alias));
-    } else {
-      const alias = options.items ? data.enabled[0] : options.alias;
-      render(plugins.find(p => p.alias === alias), false);
-      const selected = $("tr[data-current]");
-      if (selected) selected.scrollIntoView({ block: "nearest" });
-      if (options.items) batchResult(data, reviewed);
-      else message((options.allow ? "Whitelisted " : "Removed ") + options.alias + ". Changes apply on the next render API request.");
-    }
+    const data = remove
+      ? await request("whitelist", { ...items[0], allow: false })
+      : await request("whitelist/enable", { items, parallel_checks: limitChoice(), background: true });
+    applyView(data);
+    if (remove) message("Removed " + items[0].alias + ". Changes apply on the next render API request.");
   } catch (e) {
-    message(e instanceof TypeError ? "Dashboard disconnected. Check the host launcher and reopen the private link." : e.message, true);
+    message(e.message, true);
+    // A lost reply can leave checks running. Reconcile with the host before retrying.
+    poll();
   } finally {
-    progressRequest.abort();
-    $("#busy").close();
+    for (const item of items) sending.delete(item.id);
+    syncBusyRows();
   }
 }
 
-function scan(allDrives) {
+async function scan(allDrives) {
   $("#locations").close();
-  return update("scan", { full: allDrives }, allDrives ? "Scanning local drives…" : "Scanning plugin folders…");
+  message("");
+  const button = $("#rescan");
+  if (button.disabled) return;
+  button.disabled = $("#standard").disabled = $("#full").disabled = true;
+  button.replaceChildren(icon("refresh"), "Scanning…");
+  try {
+    applyView(await request("scan", { full: allDrives }), true);
+    full = allDrives;
+    $("#scanTime").textContent = "Scanned " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch (e) {
+    message(e.message, true);
+  } finally {
+    button.disabled = $("#standard").disabled = $("#full").disabled = false;
+    button.replaceChildren(icon("refresh"), "Rescan");
+  }
 }
 
 for (const tab of tabs) tab.onclick = () => {
@@ -628,7 +776,6 @@ for (const tab of tabs) tab.onclick = () => {
   render();
 };
 for (const close of document.querySelectorAll("[data-close]")) close.onclick = () => close.closest("dialog").close();
-$("#busy").oncancel = event => event.preventDefault();
 $("#folders").onclick = () => $("#locations").showModal();
 $("#rescan").onclick = () => scan(full);
 $("#full").onclick = () => scan(true);
@@ -656,7 +803,7 @@ $("#edit").onclick = () => {
 };
 $("#apply").onclick = () => {
   $("#confirm").close();
-  update("whitelist", operation, operation.allow ? "Checking instrument…" : "Removing access…");
+  submit([{ id: operation.id, alias: operation.alias }], !operation.allow);
 };
 $("#copyPath").onclick = async () => {
   try {

@@ -9,6 +9,7 @@ import threading
 import webbrowser
 from contextlib import suppress
 from pathlib import Path
+from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field, ValidationError
 
 from models import MAX_INSTRUMENTS, Alias, StrictModel
-from whitelist import Whitelist
+from whitelist import MAX_MANUAL_CHECKS, Whitelist
 
 HOST = "127.0.0.1"
 UI = Path(__file__).resolve().with_name("admin_ui")
@@ -35,8 +36,17 @@ class Change(Selection):
     allow: bool
 
 
+ParallelChecks = Annotated[int, Field(ge=1, le=MAX_MANUAL_CHECKS)]
+
+
+class CheckLimit(StrictModel):
+    parallel_checks: ParallelChecks | None
+
+
 class BulkEnable(StrictModel):
     items: list[Selection] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
+    parallel_checks: ParallelChecks | None = None
+    background: bool = False
 
 
 async def payload(request: Request, model: type[StrictModel], limit: int = 4096):
@@ -49,7 +59,11 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
         data.extend(piece)
     try:
         return model.model_validate_json(data)
-    except ValidationError:
+    except ValidationError as exc:
+        if any(error["loc"] == ("parallel_checks",) for error in exc.errors()):
+            raise HTTPException(
+                422, f"Choose Auto or a whole number from 1 to {MAX_MANUAL_CHECKS}."
+            ) from None
         raise HTTPException(422, "Invalid scan, selection or instrument alias.") from None
 
 
@@ -57,7 +71,6 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     authority = f"{HOST}:{port}"
     auth = f"Bearer {token}".encode()
-    lock = threading.Lock()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -89,37 +102,36 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
         )
         return response
 
-    def run(operation, *args):
-        # Keep the lock in the worker thread if the browser disconnects mid-check.
-        if not lock.acquire(blocking=False):
-            raise HTTPException(409, "A scan or change is already in progress.")
+    async def run(operation, *args):
         try:
-            return operation(*args)
+            return await asyncio.to_thread(operation, *args)
         except OSError:
             raise HTTPException(500, "Cannot access config.yaml. Check host permissions.") from None
-        finally:
-            lock.release()
 
     @app.post("/api/scan")
     async def scan(request: Request):
         options = await payload(request, Scan)
-        return await asyncio.to_thread(run, library.scan, options.full)
+        return await run(library.scan, options.full)
 
     @app.post("/api/whitelist")
     async def change(request: Request):
         edit = await payload(request, Change)
-        return await asyncio.to_thread(run, library.change, edit.id, edit.allow, edit.alias)
+        return await run(library.change, edit.id, edit.allow, edit.alias)
 
     @app.post("/api/whitelist/enable")
     async def enable(request: Request):
         batch = await payload(request, BulkEnable, limit=8192)
         items = [(item.id, item.alias) for item in batch.items]
-        return await asyncio.to_thread(run, library.enable_many, items)
+        return await run(library.enable_many, items, batch.parallel_checks, batch.background)
+
+    @app.post("/api/whitelist/parallel")
+    async def parallel(request: Request):
+        limit = await payload(request, CheckLimit)
+        return await run(library.set_parallel_checks, limit.parallel_checks)
 
     @app.get("/api/whitelist/progress")
-    async def progress():
-        # Read only the immutable progress snapshot while the admin lock is held.
-        return library.checking
+    async def progress(request: Request):
+        return await run(library.progress, request.headers.get("x-catalog-revision"))
 
     @app.get("/")
     def index():
@@ -132,6 +144,10 @@ def create_admin(token: str, port: int, library: Whitelist) -> FastAPI:
     @app.get("/admin.js")
     def js():
         return FileResponse(UI / "admin.js", media_type="text/javascript")
+
+    @app.get("/plugin_catalog.js")
+    def catalog():
+        return FileResponse(UI / "plugin_catalog.js", media_type="text/javascript")
 
     return app
 
