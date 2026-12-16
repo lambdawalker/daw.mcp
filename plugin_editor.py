@@ -15,7 +15,7 @@ def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> N
     os.environ.pop("DAW_API_TOKEN", None)
     from pedalboard import VST3Plugin
 
-    from instruments import module_path
+    from instruments import inspect_parameters, module_path
 
     with pipe:
         if not stamp or plugin.fingerprint() != stamp:
@@ -34,8 +34,36 @@ def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> N
             return
         pipe.send_bytes(json.dumps({"metadata": native_metadata(instance)}).encode())
 
-    # Pedalboard runs the native message loop here until the window closes.
-    instance.show_editor()
+        # Pedalboard runs the native message loop here until the window closes.
+        try:
+            instance.show_editor()
+        except RuntimeError as exc:
+            if "no available editor" not in str(exc).lower():
+                raise
+            # Some VSTs expose controls exclusively through the host.
+            parameters = []
+            for name, param in inspect_parameters(instance).items():
+                value = f"{param.value:.6g}" if isinstance(param.value, float) else str(param.value)
+                if param.units:
+                    value += " " + param.units
+                parameters.append([name.replace("_", " "), value])
+                if len(parameters) >= 128:
+                    break
+            pipe.send_bytes(json.dumps({"parameters": parameters}).encode())
+        else:
+            pipe.send_bytes(b"{}")
+
+
+def _controls(data: object) -> list[list[str]]:
+    if not isinstance(data, list):
+        return []
+    return [
+        item
+        for item in data[:128]
+        if isinstance(item, list)
+        and len(item) == 2
+        and all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in item)
+    ]
 
 
 class Editor:
@@ -63,25 +91,36 @@ class Editor:
                     raise TimeoutError(error)
                 # Treat replies from native code as data. Never unpickle them.
                 result = json.loads(receive.recv_bytes(maxlength=512 * 1024))
-            if "choices" in result:
-                names = result["choices"]
-                if (
-                    not isinstance(names, list)
-                    or not names
-                    or not all(
-                        isinstance(n, str) and n.isprintable() and 0 < len(n) <= 256 for n in names
-                    )
-                ):
-                    raise ValueError("Invalid plugin names")
-                self.state = {"status": "choose", "choices": names}
-                return
-            metadata = clean_metadata(result["metadata"])
-            error = "The editor could not be displayed or closed unexpectedly. Check the host desktop and log."
-            self.state = {**self.state, "status": "open", "metadata": metadata}
-            process.join()
-            if process.exitcode:
+                if "choices" in result:
+                    names = result["choices"]
+                    if (
+                        not isinstance(names, list)
+                        or not names
+                        or not all(
+                            isinstance(n, str) and n.isprintable() and 0 < len(n) <= 256
+                            for n in names
+                        )
+                    ):
+                        raise ValueError("Invalid plugin names")
+                    self.state = {"status": "choose", "choices": names}
+                    return
+                metadata = clean_metadata(result["metadata"])
+                error = "The editor could not be displayed or closed unexpectedly. Check the host desktop and log."
+                self.state = {**self.state, "status": "open", "metadata": metadata}
+                # Read the reply before joining so even a large parameter list
+                # cannot block the child while it writes to the pipe.
+                result = json.loads(receive.recv_bytes(maxlength=512 * 1024))
+            process.join(timeout=5)
+            if process.exitcode != 0:
                 raise RuntimeError(error)
-            self.state = {**self.state, "status": "closed"}
+            if "parameters" in result:
+                self.state = {
+                    **self.state,
+                    "status": "parameters",
+                    "parameters": _controls(result["parameters"]),
+                }
+            else:
+                self.state = {**self.state, "status": "closed"}
         except Exception:
             logging.exception("VST3 editor for %s failed", plugin.name)
             self.state = {**self.state, "status": "failed", "error": error}

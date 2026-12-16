@@ -906,7 +906,17 @@ function showEditorState(p) {
     if (editor?.member) member.selectedIndex = choices.indexOf(editor.member);
   }
   const hint = $("#editorStatus");
+  const parameters = editor?.parameters ?? [];
+  const controls = $("#controls");
+  controls.hidden = !parameters.length;
+  if (controls.dataset.plugin !== p.id) controls.open = true;
+  controls.dataset.plugin = p.id;
+  controls.querySelector("dl").replaceChildren(...parameters.flatMap(([name, value]) =>
+    [node("dt", name), node("dd", value)]));
   const hints = {
+    parameters: parameters.length
+      ? "This plugin has no editor window. Its initial parameter values are shown below."
+      : "This plugin has no editor window or readable parameters.",
     choose: "Choose a plugin from this bundle, then open it.",
     open: "The editor runs on the host desktop. Close its window when finished.",
     opening: "Loading the plugin on the host desktop…",

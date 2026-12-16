@@ -38,13 +38,14 @@ jobs:
           ref: 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
           path: sdk
           persist-credentials: false
-      - run: git -C sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
+      - run: git -C sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk vstgui4
       - name: Configure the sample plugins without installing them
         run: >-
           cmake -S sdk -B build -A x64
-          -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF
+          -DSMTG_ENABLE_VSTGUI_SUPPORT=ON -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF
           -DSMTG_RUN_VST_VALIDATOR=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF
-      - run: cmake --build build --config Release --target mda-vst3 --parallel 4
+      - run: cmake --build build --config Release --target mda-vst3 again-simple --parallel 4
       - run: uv run --locked python -m unittest discover -s tests -v
         env:
+          AGAIN_VST3: build/VST3/Release/again-simple.vst3
           MDA_VST3: build/VST3/Release/mda-vst3.vst3

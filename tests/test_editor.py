@@ -218,18 +218,33 @@ class EditorTest(unittest.TestCase):
         self.assertFalse(data["description"] or data["vendor"] or data["version"])
 
 
-@unittest.skipUnless(
-    os.name == "nt" and os.environ.get("MDA_VST3"), "Requires the Windows VST3 sample"
-)
 class NativeEditorTest(unittest.TestCase):
-    def test_sample_editor_loads_and_closes(self):
-        path = Path(os.environ["MDA_VST3"]).resolve(strict=True)
-        piano = Plugin(path, "mda Piano", "mda Piano")
+    def open_sample(self, plugin):
         with patch("plugin_editor._show", native_window):
-            editor = Editor(piano, piano.fingerprint(), [], None)
+            editor = Editor(plugin, plugin.fingerprint(), [], None)
             deadline = time.monotonic() + 25
             while editor.busy and time.monotonic() < deadline:
                 time.sleep(0.025)
-            self.assertEqual(editor.state["status"], "closed", editor.state)
-            self.assertEqual(editor.state["metadata"]["kind"], "instrument")
-            self.assertTrue(editor.state["metadata"]["vendor"])
+            self.assertFalse(editor.busy)
+            return editor.state
+
+    @unittest.skipUnless(
+        os.name == "nt" and os.environ.get("MDA_VST3"), "Requires the Windows VST3 instrument"
+    )
+    def test_sample_without_an_editor_lists_controls(self):
+        path = Path(os.environ["MDA_VST3"]).resolve(strict=True)
+        state = self.open_sample(Plugin(path, "mda Piano", "mda Piano"))
+        self.assertEqual(state["status"], "parameters", state)
+        self.assertIn("envelope decay", dict(state["parameters"]))
+        self.assertEqual(state["metadata"]["kind"], "instrument")
+        self.assertTrue(state["metadata"]["vendor"])
+
+    @unittest.skipUnless(
+        os.name == "nt" and os.environ.get("AGAIN_VST3"), "Requires the Windows VST3 effect"
+    )
+    def test_sample_editor_loads_and_closes(self):
+        path = Path(os.environ["AGAIN_VST3"]).resolve(strict=True)
+        state = self.open_sample(Plugin(path, "AGain Simple", None))
+        self.assertEqual(state["status"], "closed", state)
+        self.assertEqual(state["metadata"]["kind"], "effect")
+        self.assertTrue(state["metadata"]["vendor"])

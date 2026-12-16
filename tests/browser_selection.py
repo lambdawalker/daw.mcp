@@ -434,6 +434,28 @@ class SelectionTest(BrowserTest):
         page.locator("#query").fill("Missing")
         expect(page.locator("#openEditor")).to_be_disabled()
 
+    def test_editorless_plugin_shows_read_only_controls(self):
+        self.row(1).click()
+        key = catalog()["plugins"][1]["id"]
+        self.library.open_editor.return_value = {
+            **catalog(),
+            "editors": {
+                key: {
+                    "status": "parameters",
+                    "parameters": [["attack", "5 ms"], ["gain", "-6 dB"]],
+                }
+            },
+        }
+        page = self.page
+        page.locator("#openEditor").click()
+        page.locator("#apply").click()
+        expect(page.locator("#editorStatus")).to_contain_text("no editor window")
+        expect(page.locator("#controls dt")).to_have_text(["attack", "gain"])
+        expect(page.locator("#controls dd")).to_have_text(["5 ms", "-6 dB"])
+        expect(page.locator("#controls input")).to_have_count(0)
+        self.row(2).click()
+        expect(page.locator("#controls")).to_be_hidden()
+
     def test_shell_member_selection_and_editor_errors(self):
         page = self.page
         self.row(1).click()

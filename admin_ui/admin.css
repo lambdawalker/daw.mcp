@@ -217,6 +217,13 @@ li + li { margin-top: 8px; }
 #memberBox select { width: 100%; margin: 6px 0 10px; }
 #editorStatus { margin-bottom: 12px; font-size: 12px; }
 #editorStatus.invalid { color: var(--danger); }
+#controls { margin-bottom: 14px; border: 1px solid var(--line); border-radius: 6px; background: #131619; }
+#controls summary { cursor: pointer; padding: 8px 10px; font-weight: 600; }
+#controls dl { display: grid; grid-template-columns: 1fr auto; overflow: auto; max-height: 210px; font-size: 12px;
+  margin: 0; scrollbar-width: thin; }
+#controls dt, #controls dd { margin: 0; padding: 6px 10px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#controls dt { text-transform: capitalize; color: var(--muted); }
+#controls dd { text-align: right; max-width: 100px; font-variant-numeric: tabular-nums; }
 #checks { display: flex; flex-direction: column; flex: none; max-height: 55%; font-variant-numeric: tabular-nums; }
 #checks.working { border-color: #356254; }
 #checks.working .detail-heading { background: #19302b; border-color: #2d4a42; }
