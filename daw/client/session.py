@@ -96,6 +96,11 @@ class Studio:
         with self._request(path, payload) as response:
             return json.load(response)
 
+    def guide(self):
+        """Read the Studio editing and audio guide using this session."""
+        with self._request("/studio") as response:
+            return response.read().decode("utf-8")
+
     def projects(self):
         return self.request(PROJECTS)["projects"]
 

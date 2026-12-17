@@ -30,11 +30,42 @@ def client_archive():
 CLIENT = client_archive()
 CHECKSUM = sha256(CLIENT).hexdigest()
 
-PROMPT = """Connect to the DAW MIDI renderer
+PROMPT = """DAW Studio | Compose, edit, stream and analyze audio
+
+You can preview shared Studio projects directly from Codex CLI. The host runs
+the VSTs. You can check the master, one track or a group without opening Chrome,
+playing through the user's speakers or waiting for a complete WAV export.
 
 Use the original invitation URL supplied by the user. Keep the URL and both tokens
 private. Never print them, send them to another service, or follow redirects.
 Use an HTTP client that can reach the renderer and set request headers.
+
+Audio tools for shared projects
+
+After connecting, read the Studio guide and list shared projects with
+studio.guide() and studio.projects() or GET /studio and GET /studio/projects.
+For the selected project, use the current revision.
+
+- POST /studio/projects/{id}/analyze or studio.analyze() returns measurements
+  including levels, silence, stereo correlation, frequency content and onset timing.
+- POST /studio/projects/{id}/stream or studio.blocks() streams stereo PCM over
+  HTTP at maximum speed. Use studio.listen() to keep a short excerpt in memory.
+- WebSocket /studio/projects/{id}/listen or studio.stream() follows live edits.
+  Each block identifies the project revision and beat. Use loop=True in Python
+  to compare a passage while adjusting the mix.
+
+To check the first two bars with the Python client, run
+    studio.select(project_id)
+    report = studio.analyze(start_bar=1, end_bar=2)
+Add track=track_id for one stem or tracks=[id1, id2] for a group.
+With HTTP, send {"revision":N} with optional start and end in beats.
+
+When checking a mix, compare the same passage before and after an edit. For a
+song longer than the WAV export limit, use studio.blocks() or studio.analyze()
+to review the entire arrangement. Say which measurements you checked. Only
+describe what you heard if your model actually received the audio.
+
+Connect with Python or HTTP
 
 For Codex CLI and Python, the same host offers GET /ai/client.zip with SHA-256
 <checksum>
@@ -45,10 +76,8 @@ needs websockets 16. Matplotlib and FFmpeg are optional for plots and loudness.
 studio = daw.connect(invitation_url) replaces the manual exchange in steps 1-2.
 Keep that object in the same Python process. If you already exchanged the link,
 reuse studio = daw.Studio(base_url, access_token). Never exchange twice.
-Use studio.projects() and studio.select(project_id) before editing. For audio,
-read GET /studio. Try studio.analyze() for measurements and studio.listen() for
-a short excerpt. Use studio.blocks() for progressive HTTP at maximum speed and
-studio.stream() for WebSocket updates during edits. No local playback required.
+Use studio.request("/health") for JSON endpoints and studio.guide() for
+the full audio protocol. Select the intended project before editing.
 If the client is unavailable use the HTTP API directly.
 
 1. Split the original URL at /ai#token=. The part before it is the base URL.
@@ -89,13 +118,14 @@ If the client is unavailable use the HTTP API directly.
 5. Never preload the catalog. If you need parameter ranges before rendering,
    POST /instruments/load with JSON {"aliases":["<alias>"]} for those enabled
    instruments only. If a load fails, check its status and tell the user.
-   Before rendering, GET /limits. Check max_duration_seconds against the full
-   MIDI timeline across all tracks, including trailing rests and tail_seconds
+   Before a WAV export, GET /limits. Check max_duration_seconds against the
+   selected range or full timeline, including trailing rests and tail_seconds
    (default_tail_seconds if omitted). If the song is too long, tell the user
    how many seconds it needs. For totals up to 600 seconds, suggest raising
    Maximum duration in Settings. For longer pieces, plan shorter sections.
    Allow render_timeout_seconds plus transfer time for the HTTP request.
-   When the user asks for audio, POST /render with Content-Type: application/json.
+   For a final Studio WAV, POST /studio/projects/{id}/render with the revision.
+   To render a standalone MIDI file, POST /render with Content-Type: application/json.
    Replace both placeholders in the following JSON object.
    {"midi_base64":"<standard base64 of the MIDI file>","instrument_id":"<available alias>"}
    Use type 0 or 1 PPQN MIDI. For an ensemble, replace instrument_id with a

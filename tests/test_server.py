@@ -58,8 +58,21 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(prompt.status_code, 200)
             self.assertTrue(prompt.headers["content-type"].startswith("text/plain"))
             self.assertEqual(prompt.headers["referrer-policy"], "no-referrer")
+            audio = prompt.text.split("GET /ai/client.zip", 1)[0]
+            for route, method in (
+                ("POST /studio/projects/{id}/analyze", "studio.analyze()"),
+                ("POST /studio/projects/{id}/stream", "studio.blocks()"),
+                ("WebSocket /studio/projects/{id}/listen", "studio.stream()"),
+            ):
+                self.assertIn(route, audio)
+                self.assertIn(method, audio)
+            self.assertIn("studio.listen()", audio)
+            self.assertIn("longer than the WAV export limit", audio)
             for instruction in (
                 "#token=",
+                "GET /ai/client.zip",
+                "POST /studio/projects/{id}/render",
+                "standalone MIDI file",
                 "POST /session",
                 "Authorization: Bearer",
                 "GET /health",
