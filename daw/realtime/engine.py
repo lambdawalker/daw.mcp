@@ -69,7 +69,7 @@ class Channel:
             self.fx = effects(track, self.rate, seconds)
         self.seconds = seconds
         self.per_beat = seconds * self.rate
-        if track.alias:
+        if track.alias and self.source is not None:
             self.source.configure(track.parameters)
         if tempo or old.channel != track.channel or old.clips != track.clips:
             if old is not None and (self.position is not None or old.channel != track.channel):
@@ -209,9 +209,11 @@ class Engine:
         self.inputs = set()
         self.tick = np.arange(round(0.032 * self.rate)) / self.rate
 
-    def update(self, song, *, on_load=None):
+    def update(self, song, *, background=False):
         check_live(song, self.settings)
-        if any(t.alias and t.alias not in self.settings.instruments for t in song.tracks):
+        if not background and any(
+            t.alias and t.alias not in self.settings.instruments for t in song.tracks
+        ):
             raise ProjectError("A live instrument is unavailable. Choose an enabled sound.")
         self.song = song
         self.master_db = song.master_db
@@ -239,7 +241,7 @@ class Engine:
         for track in song.tracks:
             channel = self.channels.get(track.id)
             if channel is None or channel.track.instrument != track.instrument:
-                if track.alias:
+                if track.alias and not background:
                     pending.append(track)
                     continue
                 channel = Channel(track, self.settings, self.frames)
@@ -249,14 +251,10 @@ class Engine:
             if channels.get(key) is not old and isinstance(old.source, RemoteInstrument):
                 old.source.close()
 
-        for track, source in load_instruments(
-            self.ports, pending, self.settings, self.frames, on_load
-        ):
+        for track, source in load_instruments(self.ports, pending, self.settings, self.frames):
             channel = Channel(track, self.settings, self.frames, source)
             channel.configure(track, seconds, end)
             channels[track.id] = channel
-            if on_load:
-                on_load(track, channel)
         # Completion order never changes summation order or the project timeline.
         self.channels = {t.id: channels[t.id] for t in song.tracks}
         self.parallel = ParallelAudio(self.channels.values(), self.frames)
@@ -264,6 +262,15 @@ class Engine:
         self.solo = any(t.solo for t in song.tracks)
         if self.loop and self.playing and not self.start <= self.position < self.end:
             self.position = self.start
+
+    def attach(self, channel, source):
+        # A silent channel hasn't consumed any events. Its first block chases
+        # the current playhead, including held notes and controller changes.
+        source.configure(channel.track.parameters)
+        channel.source = source
+        if self.playing:
+            channel.gains = (0.0, 0.0)
+        self.parallel = ParallelAudio(self.channels.values(), self.frames)
 
     @property
     def beat(self):
@@ -275,7 +282,7 @@ class Engine:
             if panic:
                 c.midi(11, 120, 0)
                 c.fx.reset()
-                if c.track.alias:
+                if c.track.alias and c.source is not None:
                     c.source.reset_fx()
         self.inputs.clear()
         self.remaining = 0 if panic else round(self.rate * self.settings.default_tail_seconds)
@@ -391,6 +398,8 @@ class Engine:
         audio = self.parallel.render(regions) if self.parallel.groups else {}
         for channel in self.channels.values():
             track = channel.track
+            if track.alias and channel.source is None:
+                continue
             enabled = not track.mute and (track.solo or not self.solo)
             result += channel.process(regions, position, self.assets, enabled, audio.get(track.id))
         if silent:

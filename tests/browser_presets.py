@@ -1,8 +1,10 @@
 """Exercise the library with a real browser, host, editor subprocess and WAV path."""
 
+import multiprocessing
 import os
 import secrets
 import tempfile
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +18,7 @@ from daw.host.status import HostStatus
 from daw.plugins.whitelist import Whitelist
 from tests.browser_selection import BrowserTest
 from tests.test_pool import TestWorker
-from tests.test_presets import ALIAS, Sampler, create_fixture, sample_capture
+from tests.test_presets import ALIAS, Sampler, create_fixture, sample_capture, slow_capture
 
 
 class SavedBrowserTest(BrowserTest):
@@ -93,6 +95,54 @@ class SavedBrowserTest(BrowserTest):
         self.assertNotIn(ALIAS, self.api.get("/instruments").json())
         self.assertFalse(errors)
 
+    def test_editor_loading_stages_and_reopen(self):
+        page = self.browser.new_page(viewport={"width": 1280, "height": 850})
+        self.addCleanup(page.close)
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.goto(self.url)
+        page.click("#toPresets")
+        expect(page.locator("#soundSource")).to_have_value("kontakt")
+        page.fill("#soundAlias", "cuba-salsa-ensemble")
+        page.click("#soundOpen")
+        status = page.locator("#soundStatus")
+        expect(status).to_contain_text("Draft captured", timeout=12000)
+        ctx = multiprocessing.get_context("spawn")
+        gates = {key: ctx.Event() for key in ("plugin", "restoring", "open")}
+        with patch("daw.plugins.presets.capture", partial(slow_capture, gates=gates)):
+            page.click("#soundOpen")
+            expect(status).to_have_text("Loading the VST…", timeout=12000)
+            step = page.locator("#soundSteps [aria-current=step]")
+            expect(step).to_have_text("Plugin")
+            expect(page.locator("#soundTimer")).not_to_have_text("0s elapsed")
+            gates["plugin"].set()
+            expect(status).to_have_text("Restoring the saved sound…")
+            expect(step).to_have_text("Sound")
+            self.assertEqual(
+                page.locator("#soundSteps").evaluate(
+                    "list => new Set(Array.from(list.children, li => li.offsetTop)).size"
+                ),
+                1,
+            )
+            expect(page.locator("#soundSave")).to_be_disabled()
+            expect(page.locator("#soundDiscard")).to_be_enabled()
+            expect(page.locator("#soundAlias")).to_have_value("cuba-salsa-ensemble")
+            if folder := os.environ.get("DAW_TEST_SCREENSHOTS"):
+                page.screenshot(path=str(Path(folder) / "editor-progress.png"))
+            page.set_viewport_size({"width": 390, "height": 844})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            if folder:
+                page.screenshot(
+                    path=str(Path(folder) / "editor-progress-mobile.png"), full_page=True
+                )
+            gates["restoring"].set()
+            expect(status).to_contain_text("wait for samples")
+            expect(page.locator("#soundSteps")).to_be_hidden()
+            gates["open"].set()
+            expect(status).to_contain_text("Draft captured", timeout=12000)
+            expect(page.locator("#soundTimer")).to_be_hidden()
+        page.click("#soundDiscard")
+        expect(page.locator("#soundDiscard")).to_be_hidden()
+
     def test_studio_reopens_a_saved_vst_for_just_one_track(self):
         page = self.browser.new_page(viewport={"width": 1280, "height": 850})
         self.addCleanup(page.close)
@@ -100,6 +150,8 @@ class SavedBrowserTest(BrowserTest):
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("dialog", lambda dialog: dialog.accept())
         page.set_default_timeout(12000)
+        delayed = []
+        page.route("**/api/studio/instruments", lambda route: delayed.append(route), times=1)
         page.goto(self.url)
         page.click("#toStudio")
         page.click("#stBlank")
@@ -107,6 +159,10 @@ class SavedBrowserTest(BrowserTest):
         expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
         page.click("#stRealtime")
         page.click("#stFirstTrack")
+        page.select_option("#stDialog select[name=voice]", "pad")
+        delayed[0].continue_()
+        expect(page.locator("#stDialog option[value='vst:kontakt']")).to_have_count(1)
+        expect(page.locator("#stDialog select[name=voice]")).to_have_value("pad")
         page.select_option("#stDialog select[name=voice]", "vst:kontakt")
         page.click("#stAccept")
         page.click("#stInspector .st-edit-vst")

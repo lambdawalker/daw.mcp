@@ -7,6 +7,7 @@ import threading
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import Annotated
 
 from fastapi import HTTPException
@@ -22,6 +23,19 @@ from daw.schema import Alias, StrictModel
 from daw.studio.models import Key, Version
 
 MAX_STATE = 128 * 1024**2
+STAGES = (
+    "checking",
+    "plugin",
+    "preset",
+    "reading",
+    "restoring",
+    "defaults",
+    "audio",
+    "controls",
+    "window",
+    "open",
+    "capture",
+)
 Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DraftID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{24}$")]
 
@@ -61,24 +75,32 @@ def capture(pipe, spec, stamp, title, rate, parameters=None):
     """The plugin and its GUI live only on this child process's main thread."""
     os.environ.pop("DAW_API_TOKEN", None)
     prepare_desktop()
-    from daw.plugins.instruments import apply_values, open_instrument, validate_values
+    from daw.plugins.instruments import (
+        apply_values,
+        exposed_parameters,
+        open_instrument,
+        validate_values,
+    )
+
+    def progress(stage):
+        pipe.send_bytes(stage.encode("ascii"))
 
     with pipe:
+        progress("checking")
         if not stamp or fingerprint(spec) != stamp:
             raise ValueError("Instrument changed")
+        plugin = open_instrument(spec, progress=progress)
+        progress("audio")
+        plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
         if parameters:
             # Use the same exposed controls and validation as Studio playback.
-            from daw.render.engine import Slot
-
-            slot = Slot.load(spec, rate)
-            plugin = slot.plugin
-            validate_values(slot.schema, parameters)
+            progress("controls")
+            validate_values(exposed_parameters(spec, plugin), parameters)
             apply_values(plugin, parameters)
-        else:
-            plugin = open_instrument(spec)
-        plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
-        pipe.send_bytes(b"open")
-        show_editor(plugin, title + " · daw.mcp")
+            plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
+        progress("window")
+        show_editor(plugin, title + " · daw.mcp", on_open=lambda: progress("open"))
+        progress("capture")
         data = bytes(plugin.raw_state)
         if not 0 < len(data) <= MAX_STATE:
             raise ValueError("Empty or oversized state")
@@ -95,6 +117,10 @@ class Draft:
             raise HTTPException(409, "Check the enabled plugin installation.")
         self.data = previous
         self.recovered = False
+        self.started = monotonic()
+        self.stage = "starting"
+        self.stage_started = self.started
+        self.finished = None
         self.status = "opening"
         self.pool = self.directory = None
         if previous:
@@ -115,13 +141,26 @@ class Draft:
     def watch(self, reader):
         try:
             with reader:
-                if (
-                    not reader.poll(self.host.render_timeout_seconds)
-                    or reader.recv_bytes(16) != b"open"
-                ):
-                    raise ValueError("Cannot start editor")
-                self.status = "open"
-                # The user can take as long as needed to choose a library.
+                deadline = self.started + self.host.render_timeout_seconds
+                while True:
+                    # Stage changes never extend the startup timeout. Once
+                    # show_editor starts, allow unlimited time to pick a sound.
+                    if deadline is not None and not reader.poll(max(0, deadline - monotonic())):
+                        raise ValueError("Cannot start editor")
+                    stage = reader.recv_bytes(16).decode("ascii")
+                    if stage not in STAGES:
+                        raise ValueError("Invalid editor progress")
+                    self.stage, self.stage_started = stage, monotonic()
+                    if stage == "window":
+                        deadline = None
+                    elif stage == "open":
+                        self.status = "open"
+                        deadline = None
+                    elif stage == "capture":
+                        self.status = "capturing"
+                        if not reader.poll(self.host.render_timeout_seconds):
+                            raise ValueError("Cannot read editor state")
+                        break
                 data = reader.recv_bytes(MAX_STATE)
             self.process.join(5)
             if not data or self.process.exitcode != 0:
@@ -132,15 +171,20 @@ class Draft:
             self.recovered = bool(self.data)
             self.status = "ready" if self.recovered else "failed"
         finally:
+            self.finished = monotonic()
             if self.process.is_alive():
                 self.process.kill()
             self.process.join(5)
 
     def view(self):
+        now = self.finished or monotonic()
         return {
             **self.request.model_dump(),
             "id": self.id,
             "status": self.status,
+            "stage": self.stage,
+            "elapsed_seconds": round(now - self.started, 1),
+            "stage_seconds": round(max(0, now - self.stage_started), 1),
             "target": self.target,
             "recovered": self.recovered,
         }
@@ -206,6 +250,10 @@ class Presets:
         with self.lock:
             self.current(request.draft)
             self._discard()
+
+    def progress(self):
+        with self.lock:
+            return self.draft.view() if self.draft else None
 
     def list(self):
         with self.lock:

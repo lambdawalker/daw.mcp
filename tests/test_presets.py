@@ -69,6 +69,31 @@ def sample_capture(*args):
         capture(*args)
 
 
+def slow_capture(*args, gates):
+    """Hold individual host operations while exercising the production progress pipe."""
+
+    class SlowSampler(Sampler):
+        def __init__(self, *args, **kwargs):
+            assert gates["plugin"].wait(15)
+            super().__init__(*args, **kwargs)
+
+        @Sampler.raw_state.setter
+        def raw_state(self, raw):
+            assert gates["restoring"].wait(15)
+            Sampler.raw_state.fset(self, raw)
+
+    def editor(plugin, title, *, on_open):
+        on_open()
+        assert gates["open"].wait(15)
+        plugin.show_editor()
+
+    with (
+        patch("daw.plugins.instruments.VST3Plugin", SlowSampler),
+        patch("daw.plugins.presets.show_editor", editor),
+    ):
+        capture(*args)
+
+
 def no_state(pipe, *_):
     pipe.send_bytes(b"open")
     pipe.send_bytes(b"")
@@ -77,7 +102,8 @@ def no_state(pipe, *_):
 def native_capture(*args):
     # CI has no human to choose a sound. Change a real VST control in place
     # of a mouse gesture and let the production capture read the complete state.
-    def change(plugin, title):
+    def change(plugin, title, *, on_open):
+        on_open()
         if args[1].state:
             assert abs(plugin.envelope_decay - 40.0) <= 1
         plugin.envelope_decay = 40.0
@@ -186,6 +212,24 @@ class PresetTests(unittest.TestCase):
         self.post("save", **(info | {"draft": third["id"]}))
         path = Path(read_config(self.config).instruments[ALIAS].state)
         self.assertEqual(path.read_bytes(), b"new state0.8")
+
+    def test_editor_progress_is_local_and_does_not_expose_state(self):
+        url = self.url + "/draft"
+        self.assertEqual(self.ai.get(url).status_code, 404)
+        self.assertEqual(
+            self.admin.get(url, headers={"Authorization": "Bearer invalid"}).status_code, 401
+        )
+        self.assertIsNone(self.admin.get(url).json())
+        info = self.draft()
+        view = self.admin.get(url).json()
+        self.assertEqual(view["id"], info["draft"])
+        self.assertEqual(view["status"], "ready")
+        self.assertEqual(view["stage"], "capture")
+        self.assertGreaterEqual(view["elapsed_seconds"], view["stage_seconds"])
+        for private in ("vststate", str(self.folder), ".vst3", "Conga Set"):
+            self.assertNotIn(private, json.dumps(view))
+        self.post("discard", draft=info["draft"])
+        self.assertIsNone(self.admin.get(url).json())
 
     def test_track_editor_uses_track_overrides_and_keeps_original(self):
         self.post("save", **self.draft())
@@ -412,7 +456,9 @@ class WindowTests(unittest.TestCase):
                         else:
                             time.sleep(0.01)
 
-            show_editor(NativeEditor(), "Sound")
+            opened = []
+            show_editor(NativeEditor(), "Sound", on_open=lambda: opened.append(True))
+            self.assertEqual(opened, [True])
             self.assertEqual(user.GetWindowLongW(hwnd, -16) & 0x00C00000, 0x00C00000)
             rect = w.RECT()
             self.assertTrue(user.GetClientRect(hwnd, c.byref(rect)))

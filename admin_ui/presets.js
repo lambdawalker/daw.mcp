@@ -75,6 +75,55 @@
     update();
   }
 
+  // Steps describe real host milestones. Sample-library completion is only
+  // visible inside the plugin, and the stages can take very different times.
+  const stages = {
+    starting:[0,"Starting the editor process…"],
+    checking:[0,"Checking the VST installation…"],
+    plugin:[1,"Loading the VST…"],
+    preset:[2,"Loading the preset…"],
+    reading:[2,"Reading the saved sound…"],
+    restoring:[2,"Restoring the saved sound…"],
+    defaults:[2,"Applying default controls…"],
+    audio:[2,"Preparing audio…"],
+    controls:[2,"Applying track controls…"],
+    window:[3,"Opening the native window…"],
+    open:[3,"Choose a sound and wait for samples to finish loading in the plugin. Close the window to capture it."],
+    capture:[3,"Capturing the edited sound…"],
+  };
+
+  function progress(current, fallback="") {
+    const state=current?.status;
+    const [step,message]=stages[current?.stage] || stages.starting;
+    const opening=state==="opening", capturing=state==="capturing";
+    const text=({
+      opening:message, open:message, capturing:message,
+      ready:current?.recovered ? "The editor failed. Your previous draft is intact. Reopen it or save it as is."
+        : "Draft captured. Play a note or reopen the editor to keep adjusting it.",
+      failed:"No usable state was captured. Discard this draft and check the plugin and its license."
+    })[state] || fallback;
+    const field=el("Status"), timer=el("Timer"), steps=el("Steps");
+    field.dataset.state=state || "";
+    if (text!==field.textContent) field.textContent=text;
+    timer.hidden=!opening&&!capturing;
+    if (!timer.hidden) {
+      const elapsed=capturing ? current.stage_seconds : current.elapsed_seconds;
+      timer.textContent=Math.floor(elapsed)+"s elapsed";
+      timer.title=Math.floor(current.stage_seconds)+"s in this step";
+    }
+    steps.hidden=!opening;
+    if (opening) [...steps.children].forEach((item,i)=>{
+      item.classList.toggle("done",i<step);
+      if (i===step) item.setAttribute("aria-current","step");
+      else item.removeAttribute("aria-current");
+    });
+  }
+
+  async function launch(endpoint, body) {
+    progress({status:"opening",stage:"starting",elapsed_seconds:0,stage_seconds:0});
+    return request("presets/"+endpoint, body);
+  }
+
   function update() {
     const available = Object.hasOwn(data.sources, source.value);
     const state = draft?.status;
@@ -84,14 +133,7 @@
     el("Save").lastElementChild.textContent = target ? "Save & use on track" : "Save instrument";
     source.disabled = busy || !!original || !!draft || !available;
     el("Route").textContent = alias.value ? "vst:" + alias.value : "";
-    el("Status").dataset.state = state || "";
-    el("Status").textContent = ({
-      opening: "Starting the VST on your desktop…",
-      open: "Choose the sound, wait for its samples to load, then close the native window.",
-      ready: draft?.recovered ? "The editor failed. Your previous draft is intact. Reopen it or save it as is."
-        : "Draft captured. Play a note or reopen the editor to keep adjusting it.",
-      failed: "No usable state was captured. Discard this draft and check the plugin and its license."
-    })[state] || (!available ? "Enable the source in Plugin library to open or audition it."
+    progress(draft, !available ? "Enable the source in Plugin library to open or audition it."
       : original ? "Open the saved sound to change its patch. You can also edit its labels here."
       : "Load a preset in the native window, then close it to capture the sound.");
     el("Open").lastElementChild.textContent = state === "ready" || original ? "Reopen VST editor" : "Open VST editor";
@@ -159,18 +201,20 @@
 
   function watch() {
     clearTimeout(timer);
-    if (!["opening","open"].includes(draft?.status)) return;
+    if (!["opening","open","capturing"].includes(draft?.status)) return;
     const id = draft.id;
     timer = setTimeout(async () => {
       try {
-        const result = await request("presets");
+        const result = await request("presets/draft");
         if (draft?.id !== id) return;
-        draft = result.draft;
-        if (draft?.id !== id) { tell("The draft changed. Reload the library.", true); return; }
-        update();
+        if (result?.id !== id) { tell("The draft changed. Reload the library.", true); return; }
+        const previous=draft.status;
+        draft=result;
+        if (draft.status===previous) progress(draft);
+        else update();
       } catch(e) { tell(e.message, true); }
       watch();
-    }, 650);
+    }, draft.status==="open" ? 650 : 350);
   }
 
   async function action(fn) {
@@ -185,7 +229,9 @@
 
   function load() {
     return action(async () => {
-      data = await request("presets");
+      alias.disabled = description.disabled = true;
+      try { data = await request("presets"); }
+      finally { alias.disabled = description.disabled = false; }
       draft = data.draft;
       edit(draft ? draft.original : (Object.hasOwn(data.sounds, original) ? original : null));
       watch();
@@ -217,8 +263,8 @@
 
   el("Open").onclick = () => action(async () => {
     stop();
-    draft = draft ? await request("presets/reopen", {draft:draft.id})
-      : await request("presets/open", {revision:data.revision, source:source.value, original});
+    draft = draft ? await launch("reopen", {draft:draft.id})
+      : await launch("open", {revision:data.revision, source:source.value, original});
     watch();
   });
   document.addEventListener("studio-edit-vst", event => action(async () => {
@@ -232,7 +278,7 @@
     draft = data.draft;
     if (!draft) {
       edit();
-      draft = await request("presets/track", event.detail);
+      draft = await launch("track", event.detail);
     }
     edit(draft.original);
     if (data.draft) tell("An editor draft is already open. Save or discard it first.", true);

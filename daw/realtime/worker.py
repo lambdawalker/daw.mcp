@@ -13,7 +13,9 @@ import numpy as np
 from daw.config.parallel import check_limits
 from daw.realtime.device import speakers
 from daw.realtime.engine import Engine
-from daw.realtime.parallel import LoadFailure, serve_instruments
+from daw.realtime.loading import LiveLoads, TrackLoad
+from daw.realtime.parallel import RemoteInstrument, serve_instruments
+from daw.realtime.protocol import Open
 from daw.render.midi import InvalidRender
 from daw.studio.limits import ArrangementLimit, check_live
 from daw.studio.models import ProjectError
@@ -43,21 +45,26 @@ def stream(pipe, settings, setup, folder, song, ports=()):
     revision = setup.revision
     published = set()
 
-    def progress(track, channel):
-        # Each track owns an instance. Only the parameter schema is shared by alias.
+    def progress(event):
+        channel = engine.channels.get(event.track)
+        if channel is None or channel.track.alias != event.alias:
+            return
+        if event.state == "ready":
+            source = RemoteInstrument(ports[event.port], channel.track, event.controls)
+            engine.attach(channel, source)
         send(
             pipe,
             type="instrument",
             revision=revision,
-            track=track.id,
-            alias=track.alias,
-            state="ready" if channel is not None else "loading",
+            track=event.track,
+            alias=event.alias,
+            state=event.state,
         )
-        if channel is not None and track.alias not in published:
+        if event.state == "ready" and event.alias not in published:
             publish_controls(pipe, channel)
-            published.add(track.alias)
+            published.add(event.alias)
 
-    engine.update(song, on_load=progress)
+    engine.update(song, background=True)
     rate = settings.sample_rate
     budget = setup.frames / rate
     browser = setup.output == "browser"
@@ -88,9 +95,11 @@ def stream(pipe, settings, setup, folder, song, ports=()):
                 cmd = pipe.recv()
                 if cmd is None:
                     return
-                if isinstance(cmd, tuple):
+                if isinstance(cmd, TrackLoad):
+                    progress(cmd)
+                elif isinstance(cmd, tuple):
                     revision, song = cmd
-                    engine.update(song, on_load=progress)
+                    engine.update(song, background=True)
                 elif cmd.action == "consumed":
                     credits = min(window, credits + cmd.blocks)
                 else:
@@ -131,8 +140,6 @@ def serve(pipe, *args):
             stream(pipe, *args)
         except ArrangementLimit as exc:
             send(pipe, type="error", detail=str(exc), limits=exc.limits)
-        except LoadFailure as exc:
-            send(pipe, type="error", detail=str(exc), track=exc.track, alias=exc.alias)
         except (ProjectError, InvalidRender) as exc:
             send(pipe, type="error", detail=str(exc))
         except (EOFError, BrokenPipeError, ConnectionError):
@@ -159,22 +166,31 @@ class Worker:
         self._ends = []
         self._closed = False
         self.process = None
+        self.live = None
         limit = min(settings.max_parts, settings.parallel_loads or check_limits()["auto"])
         ports = []
         try:
             # Pass private pipes at spawn time. Start owners lazily when a batch
             # actually needs them, including batches added after project open.
-            if settings.instruments and limit > 1:
-                for _ in range(limit):
+            local = isinstance(setup, Open)
+            if settings.instruments and (local or limit > 1):
+                for _ in range(settings.max_parts if local else limit):
                     port, end = self.ctx.Pipe()
                     ports.append(port)
                     self._ends.append(end)
-            self._provision(song)
+            if local:
+                self.live = LiveLoads(
+                    self.ctx, owner, settings, setup.frames, limit, self.pipe, self._ends
+                )
+            else:
+                self._provision(song)
             process = self.ctx.Process(
                 target=target, args=(child, settings, setup, folder, song, ports), daemon=True
             )
             process.start()
             self.process = process
+            if self.live:
+                self.live.update(song)
         except BaseException:
             self.close()
             raise
@@ -202,8 +218,9 @@ class Worker:
             end.close()
 
     def send(self, message):
-        # Both the local revision command and the agent's packet request end
-        # with a song snapshot when an edit changes the graph.
+        if self.live:
+            return self.live.send(message)
+        # Agent previews require the whole requested graph before the first sample.
         if isinstance(message, tuple) and message[-1] is not None:
             with self._lock:
                 if self._closed:
@@ -216,12 +233,22 @@ class Worker:
             if self._closed:
                 return
             self._closed = True
+            if self.live:
+                self.live.stopped.set()
             self.pipe.close()
-            for end in self._ends:
-                end.close()
         processes = ([self.process] if self.process else []) + self._owners
         # All children share one grace period, even when several plugins hang.
         deadline = monotonic() + 0.35
+        if self.live:
+            # Let the mixer release blocked pipe writers before joining
+            # loader threads. No new owners can start after close() returns.
+            if self.process:
+                self.process.join(0.35)
+                if self.process.is_alive():
+                    self.process.kill()
+            processes += self.live.close()
+        for end in self._ends:
+            end.close()
         for process in processes:
             process.join(max(0, deadline - monotonic()))
             if process.is_alive():

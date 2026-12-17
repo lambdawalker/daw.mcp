@@ -9,7 +9,7 @@ const vstStates={
   loading:["","Loading VST"],
   ready:["check","VST ready for live preview"],
   missing:["warning","VST unavailable. Enable it in Plugin library."],
-  failed:["warning","VST failed to load. Click Live preview to retry."],
+  failed:["warning","VST failed to load. Reconnect Live preview to retry."],
   idle:["","Live preview off"],
 };
 function badge(t) {
@@ -202,7 +202,7 @@ function inspector(){
         saved.append(text);
         for(const item of sound.articulations){
           const play=button(saved,"▷ "+item.note+" · "+item.name,()=>emit("tone",item.note),"st-articulation");
-          play.disabled=!ready();
+          play.disabled=!ready() || instrumentState(t)!=="ready";
           play.title="Play this note in Live preview";
         }
       }
@@ -212,6 +212,7 @@ function inspector(){
         const entry=s.liveInstruments?.[alias]??s.instruments[alias];
         panel.replaceChildren(panel.firstChild);
         if(!entry)panel.append("Enable this instrument in Plugin library.");
+        else if(instrumentState(t)==="failed")panel.append("This track is silent. Reconnect Live preview to retry.");
         else if(!entry.loaded && active())panel.append("Preparing live controls…");
         else if(!entry.loaded)button(panel,"Load controls",async()=>{
           try{
@@ -308,9 +309,14 @@ export function bindPanels(){
   for(const b of document.querySelectorAll("[data-pane]")) b.onclick=()=>{
     s.pane=b.dataset.pane;pane(true);
   };
+  // Add track can open while the first catalog request is still in flight.
+  on("catalog",()=>{
+    const voice=$("stDialog").querySelector("select[name=voice]");
+    if ($("stDialog").open && voice) voice.innerHTML=options(voice.value,true);
+  });
   on("instruments",()=>{
     updateBadges();
-    for (const b of document.querySelectorAll(".st-articulation")) b.disabled=!ready();
+    for (const b of document.querySelectorAll(".st-articulation")) b.disabled=!ready() || !track() || instrumentState(track())!=="ready";
   });
   on("controls",()=>refreshVst?.());
   on("select",center=>{if(s.doc){headers();inspector();timeline();pane(center);}});

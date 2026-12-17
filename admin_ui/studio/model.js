@@ -152,6 +152,7 @@ export async function poll() {
       s.instruments=data.instruments;
       s.limits=data;
       s.refreshInspector=true;
+      emit("catalog");
     }
     s.projects=projects;
     if (s.recording || s.drag || $("stDialog").open || $("studioView").querySelector("input:focus:not([type=range])")) return;

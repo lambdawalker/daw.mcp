@@ -107,7 +107,7 @@ async function play(){
       s.pending=true;
       $("stPlay").innerHTML=icon("s-pause");
       $("stPlay").setAttribute("aria-label","Cancel playback");
-      status("Play when ready…");
+      status("Connecting audio…");
       return;
     }
     rt.send("play",{beat:s.beat,loop:s.loop});
@@ -346,7 +346,7 @@ export function bindTransport(){
         s.playing=playing;s.pending=false;
         $("stPlay").innerHTML=icon(playing?"s-pause":"s-play");
         $("stPlay").setAttribute("aria-label",playing?"Pause":"Play");
-        status(playing?"Live preview · Playing":"Live preview · Ready");
+        rt.playbackStatus();
       }
       if(s.beat!==data.beat){s.beat=data.beat;updateClock();}
     }

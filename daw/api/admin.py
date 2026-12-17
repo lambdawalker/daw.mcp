@@ -234,6 +234,10 @@ def create_admin(
     async def open_sound(request: Request):
         return await host_settings(presets.open, await payload(request, OpenSound))
 
+    @app.get("/api/presets/draft")
+    async def draft_progress():
+        return await run(presets.progress)
+
     @app.post("/api/presets/track")
     async def edit_track(request: Request):
         target = await payload(request, OpenTrack)

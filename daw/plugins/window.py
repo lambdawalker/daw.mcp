@@ -69,8 +69,10 @@ def frame(hwnd, title):
     return bool(user.SetWindowPos(hwnd, None, x, y, width, height, flags))
 
 
-def show_editor(instance, title):
+def show_editor(instance, title, *, on_open=None):
     if os.name != "nt":
+        if on_open:
+            on_open()
         return instance.show_editor()
     # A thread timer runs inside the native message loop. Only consider this
     # thread's newly created, visible, unowned windows. Leave dialogs alone.
@@ -105,6 +107,8 @@ def show_editor(instance, title):
     def tick(_hwnd, _msg, key, _time):
         if not user.EnumThreadWindows(tid, locate, 0):
             user.KillTimer(None, c.c_size_t(key))
+            if on_open:
+                on_open()
 
     key = user.SetTimer(None, 0, 100, tick)
     try:

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -20,8 +20,10 @@ from daw.api.admin import create_admin
 from daw.config.models import Settings
 from daw.realtime import benchmark
 from daw.realtime.engine import Engine
+from daw.realtime.loading import TrackLoad
 from daw.realtime.protocol import Open, command
-from daw.realtime.worker import serve, stream
+from daw.realtime.voices import Instrument
+from daw.realtime.worker import stream
 from daw.render.midi import InvalidRender
 from daw.studio.media import import_audio, inspect_wav
 from daw.studio.models import ProjectError, Song
@@ -86,15 +88,21 @@ class RealtimeTest(unittest.TestCase):
         pipe = Mock()
         pipe.send_bytes.side_effect = lambda data: packets.append(json.loads(data))
         pipe.poll.return_value = True
-        pipe.recv.side_effect = [(2, edited), (3, changed), None]
-
-        def load(*args, **kwargs):
-            self.assertEqual(packets[-1]["state"], "loading")
-            return LiveInstrument()
-
-        with patch("daw.render.engine.open_instrument", side_effect=load) as opened:
-            stream(pipe, settings(), Open(project="a", revision=1), Path("."), song)
-        self.assertEqual(opened.call_count, 3)
+        ports = [Mock(), Mock()]
+        pipe.recv.side_effect = [
+            TrackLoad("lead", "piano", "loading"),
+            TrackLoad("lead", "piano", "ready", 0, {}),
+            TrackLoad("bass", "piano", "loading"),
+            TrackLoad("bass", "piano", "ready", 1, {}),
+            (2, edited),
+            (3, changed),
+            TrackLoad("lead", "bass", "loading"),
+            TrackLoad("lead", "bass", "ready", 0, {}),
+            None,
+        ]
+        stream(pipe, settings(), Open(project="a", revision=1), Path("."), song, ports)
+        ports[0].send.assert_called_once_with(("drop", "lead"))
+        ports[1].send.assert_not_called()
         self.assertEqual(
             [
                 (p["revision"], p["track"], p["alias"], p["state"])
@@ -112,24 +120,33 @@ class RealtimeTest(unittest.TestCase):
         )
         self.assertEqual(
             [p["type"] for p in packets[:6]],
-            ["instrument", "instrument", "controls", "instrument", "instrument", "ready"],
+            ["ready", "instrument", "instrument", "controls", "instrument", "instrument"],
         )
         self.assertEqual(
             [p["alias"] for p in packets if p["type"] == "controls"], ["piano", "bass"]
         )
 
-    def test_live_failure_never_reports_ready_or_leaks_native_errors(self):
-        pipe = MagicMock()
-        song = Song.model_validate(example("vst:piano")["song"])
-        with (
-            patch.dict(os.environ),
-            patch("daw.render.engine.open_instrument", side_effect=RuntimeError("private path")),
-        ):
-            serve(pipe, settings(), Open(project="a", revision=1), Path("."), song)
-        events = [json.loads(call.args[0]) for call in pipe.send_bytes.call_args_list]
-        self.assertEqual([item["type"] for item in events], ["instrument", "error"])
-        self.assertEqual(events[0]["state"], "loading")
-        self.assertNotIn("private path", str(events))
+    def test_late_track_chases_current_notes_and_preserves_playhead(self):
+        doc = example("vst:piano")["song"]
+        notes = doc["tracks"][0]["clips"][0]["notes"]
+        notes.append(dict(pitch=70, velocity=100, start=0, length=0.2))
+        song = Song.model_validate(doc)
+        engine = Engine(settings(sample_rate=16000), 256)
+        engine.update(song, background=True)
+        send(engine, "play", beat=0.5)
+        self.assertFalse(engine.block().any())
+        edited = song.model_copy(deep=True)
+        edited.tracks[0].clips[0].notes[0].pitch = 64
+        engine.update(edited, background=True)
+        beat = engine.beat
+        plugin = LiveInstrument()
+        with patch("daw.render.engine.open_instrument", return_value=plugin):
+            voice = Instrument(engine.settings.instruments["piano"], engine.rate, engine.frames)
+        engine.attach(engine.channels["lead"], voice)
+        self.assertEqual(engine.beat, beat)
+        self.assertTrue(engine.block().any())
+        self.assertEqual([list(m) for m, _ in plugin.blocks[-1][0]], [[144, 64, 105]])
+        self.assertGreater(engine.beat, beat)
 
     def test_delivered_at_sample_offsets_and_persistent_across_parameter_edits(self):
         vst = LiveInstrument()
@@ -389,14 +406,23 @@ class LiveSocketTest(unittest.TestCase):
         song.tracks[1].instrument = "vst:piano"
         self.project = state.studio.create(True, song)["id"]
         ws = self.start()
+        event = ws.receive_json()
+        self.assertEqual(event["type"], "ready")
         updates = []
-        while (event := ws.receive_json())["type"] != "ready":
-            self.assertIn(event["type"], ("instrument", "controls"), event)
-            if event["type"] == "instrument":
-                updates.append((event["track"], event["state"]))
-        self.assertEqual(updates[:2], [("lead", "loading"), ("bass", "loading")])
+        silent = 0
+        while len(updates) < 4 or silent < event["window"]:
+            packet = ws.receive()
+            if "bytes" in packet:
+                self.assertFalse(np.frombuffer(packet["bytes"], dtype=np.float32).any())
+                silent += 1
+            else:
+                update = json.loads(packet["text"])
+                self.assertIn(update["type"], ("instrument", "controls", "status"), update)
+                if update["type"] == "instrument":
+                    self.assertNotEqual(update["state"], "failed")
+                    updates.append((update["track"], update["state"]))
+        self.assertCountEqual(updates[:2], [("lead", "loading"), ("bass", "loading")])
         self.assertCountEqual(updates[2:], [("lead", "ready"), ("bass", "ready")])
-        self.assertFalse(np.frombuffer(ws.receive_bytes(), dtype=np.float32).any())
         ws.send_json({"action": "play", "beat": 0})
         ws.send_json({"action": "consumed", "blocks": event["window"]})
         for _ in range(3 * event["window"]):

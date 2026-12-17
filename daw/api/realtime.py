@@ -29,7 +29,6 @@ async def forward(ws, worker, setup, timeout):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     connected = False
-    loading = set()
     while True:
         # Never unpickle plugin-process data. PCM frames are fixed size and
         # control updates use a separate JSON envelope on the same private pipe.
@@ -44,20 +43,12 @@ async def forward(ws, worker, setup, timeout):
             await ws.send_json(status)
             if status["type"] == "error":
                 return
-            # Initial load progress shares the full startup budget. A later
-            # instrument change can also outlast the normal stream heartbeat.
+            # Native loads now have individual deadlines off the mixer. A slow
+            # sampler must neither disconnect nor mask a stalled audio stream.
             if status["type"] == "ready":
                 connected = True
             if connected:
-                if status["type"] == "instrument":
-                    if status["state"] == "loading":
-                        if not loading:
-                            deadline = loop.time() + timeout
-                        loading.add(status["track"])
-                    else:
-                        loading.discard(status["track"])
-                if not loading:
-                    deadline = loop.time() + 10
+                deadline = loop.time() + 10
 
 
 async def controls(ws, queue):

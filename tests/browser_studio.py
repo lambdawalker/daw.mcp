@@ -16,27 +16,13 @@ from daw.api import server
 from daw.config.files import read_config
 from daw.config.store import SettingsStore
 from daw.host.status import HostStatus
-from daw.realtime.worker import Worker, serve
+from daw.realtime.worker import Worker
 from daw.studio.models import Song
 from daw.studio.store import Studio
 from tests.browser_selection import BrowserTest, catalog
 from tests.fixtures import ensemble
 from tests.test_live_parallel import controlled_owner
-from tests.test_realtime import LiveInstrument
 from tests.test_studio import example
-
-
-def staged_worker(*args, gates):
-    """Run the real worker and socket, pausing just the native plugin opens."""
-    loading = iter(gates)
-
-    def load(spec):
-        if spec.vst3.endswith("broken.vst3") or not next(loading).wait(12):
-            raise RuntimeError("Cannot open test instrument")
-        return LiveInstrument()
-
-    with patch("daw.render.engine.open_instrument", side_effect=load):
-        serve(*args)
 
 
 class StudioBrowserTest(BrowserTest):
@@ -316,7 +302,7 @@ class StudioBrowserTest(BrowserTest):
             with wave.open(str(download.value.path()), "rb") as wav:
                 self.assertEqual(wav.getsampwidth(), 2)
 
-    def test_parallel_track_progress_and_queued_play(self):
+    def test_parallel_track_progress_and_early_play(self):
         page = self.page
         self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
         self.store.path.write_text("sample_rate: 16000\nparallel_loads: 2\n")
@@ -329,6 +315,9 @@ class StudioBrowserTest(BrowserTest):
         self.enterContext(patch("daw.api.realtime.Worker", worker))
         song = Song.model_validate(example("vst:piano")["song"])
         song.tracks[1].instrument = "vst:bass"
+        song.tracks[1].clips[0].start = 0
+        song.tracks[1].clips[0].length = 16
+        song.tracks[1].clips[0].notes[0].length = 16
         song.tracks.append(song.tracks[0].model_copy(update={"id": "third", "name": "Keys"}))
         self.host.studio.create(True, song)
         badges = page.locator("#stTrackList .st-vst")
@@ -337,31 +326,36 @@ class StudioBrowserTest(BrowserTest):
         expect(page.locator("#stOperation")).to_have_text("Loading 2 instruments")
         page.locator("[data-pane=mix]").click()
         page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        expect(page.locator("#stClock")).not_to_have_text("0:00.000")
+        expect(page.locator("#stOperation")).to_contain_text("Playing · Loading")
         gates["bass"].set()
         expect(badges.nth(1)).to_have_attribute("data-state", "ready")
         expect(badges.last).to_have_attribute("data-state", "loading")
         expect(page.locator("#stMix [data-state=loading]")).to_have_count(2)
-        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Cancel playback")
+        expect(page.locator("#stPeak")).not_to_have_text("– dB")
         gates["piano"].set()
         expect(page.locator("#stMix [data-state=ready]")).to_have_count(3)
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
         expect(page.locator("#stPeak")).not_to_have_text("– dB")
         page.locator("#stStop").click()
 
-    def test_project_preloads_tracks_and_cancels_pending_play(self):
+    def test_serial_play_while_loading_stop_and_failure_isolation(self):
         page = self.page
         self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
         self.store.path.write_text("sample_rate: 16000\nparallel_loads: 1\n")
         path = self.store.path.with_name("instruments.yaml")
         self.addCleanup(path.unlink, missing_ok=True)
         path.write_text(
-            "instruments:\n  piano: {vst3: piano.vst3}\n  broken: {vst3: broken.vst3}\n"
+            "instruments:\n  piano: {vst3: piano.vst3}\n  bass: {vst3: bass.vst3}\n  broken: {vst3: broken.vst3}\n"
         )
-        gates = [multiprocessing.get_context("spawn").Event() for _ in range(2)]
-        worker = partial(Worker, target=partial(staged_worker, gates=gates))
+        ctx = multiprocessing.get_context("spawn")
+        gates = {key: ctx.Event() for key in ("piano", "bass", "broken")}
+        gates["broken"].set()
+        worker = partial(Worker, owner=partial(controlled_owner, gates=gates))
         self.enterContext(patch("daw.api.realtime.Worker", worker))
         song = Song.model_validate(example("vst:piano")["song"])
-        song.tracks[1].instrument = "vst:piano"
+        song.tracks[1].instrument = "vst:bass"
         self.host.studio.create(True, song)
         badges = page.locator("#stTrackList .st-vst")
         expect(badges.first).to_have_attribute("data-state", "loading", timeout=10000)
@@ -372,16 +366,17 @@ class StudioBrowserTest(BrowserTest):
         page.locator("[data-pane=mix]").click()
         name = page.locator("#stInspector [aria-label=Name]")
         name.focus()
-        gates[0].set()
+        gates["piano"].set()
         expect(badges.first).to_have_attribute("data-state", "ready")
         expect(badges.last).to_have_attribute("data-state", "loading")
         expect(page.locator("#stInspector [aria-label=dynamics]")).to_be_visible()
         expect(name).to_be_focused()
         expect(page.locator("#stMix .st-vst").first).to_have_attribute("data-state", "ready")
         page.locator("#stPlay").click()
-        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Cancel playback")
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        expect(page.locator("#stPeak")).not_to_have_text("– dB")
         page.locator("#stStop").click()
-        gates[1].set()
+        gates["bass"].set()
         expect(badges.last).to_have_attribute("data-state", "ready")
         expect(page.locator("#stPerformance")).to_be_visible()
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Play")
@@ -391,11 +386,12 @@ class StudioBrowserTest(BrowserTest):
         page.locator("#stStop").click()
         page.locator("#stInspector [aria-label=Sound]").select_option("vst:broken")
         expect(badges.first).to_have_attribute("data-state", "failed")
-        expect(badges.last).to_have_attribute("data-state", "idle")
+        expect(badges.last).to_have_attribute("data-state", "ready")
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
         expect(page.locator("#stNotice")).to_contain_text("Could not load broken")
         page.locator("#stUndo").click()
         expect(page.locator("#stSaved")).to_contain_text("Rev 3")
-        page.locator("#stRealtime").click()
+        expect(badges.first).to_have_attribute("data-state", "ready")
         expect(badges.last).to_have_attribute("data-state", "ready")
 
     def test_switch_projects_and_return_with_automatic_preview(self):

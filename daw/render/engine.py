@@ -13,7 +13,7 @@ from daw.config.models import Settings
 from daw.plugins.instruments import (
     Parameter,
     apply_values,
-    inspect_parameters,
+    exposed_parameters,
     open_instrument,
     validate_values,
 )
@@ -74,11 +74,7 @@ class Slot:
         plugin = open_instrument(spec)
         # Some processors commit pending state/parameter updates only on processBlock.
         plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
-        schema = inspect_parameters(plugin) if spec.expose != [] else {}
-        if spec.expose is not None:
-            if set(spec.expose) - schema.keys():
-                raise ValueError("Configured parameter is unavailable")
-            schema = {key: schema[key] for key in spec.expose}
+        schema = exposed_parameters(spec, plugin)
         board = pb.Pedalboard(
             [EFFECTS[effect.type](**effect.model_dump(exclude={"type"})) for effect in spec.fx]
         )
