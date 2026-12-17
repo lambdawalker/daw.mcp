@@ -1,8 +1,36 @@
 import { $, s, on, emit, api, esc, icon, track, clip, setTrack, setClip, setSong, select, edit, key, grid, round, error, dialog, notice } from "./model.js";
 import {timeline,piano} from "./timeline.js";
+import {active, instrumentState} from "./realtime.js";
 
 const voices={keys:"Electric keys",bass:"Round bass",pad:"Warm pad",pluck:"Glass pluck",drums:"Drum kit",audio:"Audio"};
 const voiceName=id=>voices[id]||id.slice(4);
+const vstStates={
+  queued:["clock","Queued for live preview"],
+  loading:["","Loading VST"],
+  ready:["check","VST ready for live preview"],
+  missing:["warning","VST unavailable. Enable it in Plugin library."],
+  failed:["warning","VST failed to load. Click Live preview to retry."],
+  idle:["","Live preview off"],
+};
+function badge(t) {
+  if (!t.instrument.startsWith("vst:")) return "";
+  return `<span class="st-vst" role="img" data-track="${esc(t.id)}"></span>`;
+}
+function updateBadges(box=$("studioView")) {
+  if (!s.doc) return;
+  const tracks=new Map(s.doc.song.tracks.map(t=>[t.id,t]));
+  for (const el of box.querySelectorAll(".st-vst")) {
+    const t=tracks.get(el.dataset.track);
+    if (!t || !t.instrument.startsWith("vst:")) continue;
+    const state=instrumentState(t);
+    if (el.dataset.state===state) continue;
+    const [symbol,label]=vstStates[state];
+    el.dataset.state=state;
+    el.title=voiceName(t.instrument)+" · "+label;
+    el.setAttribute("aria-label",el.title);
+    el.innerHTML=symbol ? icon(symbol) : "";
+  }
+}
 const options=(current, audio=false)=>{
   const items=Object.entries(voices).filter(([id])=>id!=="audio"||audio);
   for (const alias of Object.keys(s.instruments))items.push(["vst:"+alias,"VST · "+alias]);
@@ -37,10 +65,11 @@ function headers(){
     row.className="st-track"+(t===track()?" current":"");
     row.dataset.id=t.id;
     row.innerHTML=`<div class="st-row"><small class="st-index">${String(i+1).padStart(2,"0")}</small><strong>${esc(t.name)}</strong><span class="st-flex"></span>${ms(t)}</div>
-      <div class="st-row"><small>${esc(voiceName(t.instrument))}</small>${fader(t.gain_db)}</div>`;
+      <div class="st-row">${badge(t)}<small title="${esc(voiceName(t.instrument))}">${esc(voiceName(t.instrument))}</small>${fader(t.gain_db)}</div>`;
     channel(row,t);
     box.append(row);
   });
+  updateBadges(box);
   box.scrollTop=$("stTimeline").scrollTop;
 }
 
@@ -52,7 +81,7 @@ function mixer(){
     const strip=document.createElement("div");
     strip.className="st-strip"+(t===track()?" current":"");
     strip.innerHTML=`<strong>${esc(t.name)}</strong>
-      <div class="st-row">${ms(t)}</div>
+      <div class="st-row">${badge(t)}${ms(t)}</div>
       <input type="range" min="-1" max="1" step=".01" value="${t.pan}" title="Pan" aria-label="Pan">
       <output>${t.gain_db} dB</output>${fader(t.gain_db,"fader")}
       <small>${typeof s.peaks[t.id]==="number" ? s.peaks[t.id].toFixed(1)+" dBFS peak":"No peak yet"}</small>`;
@@ -68,10 +97,13 @@ function mixer(){
   master.querySelector("input").oninput=e=>{master.querySelector("output").textContent=e.target.value+" dB"; emit("fader",{master_db:+e.target.value});};
   master.querySelector("input").onchange=e=>setSong({master_db:+e.target.value});
   box.append(master);
+  updateBadges(box);
   box.scrollLeft=left;
 }
 
+let refreshVst;
 function inspector(){
+  refreshVst=null;
   const box=$("stInspector"),t=track(),c=clip(),song=s.doc.song;
   const scroll=box.dataset.track===s.tid?box.scrollTop:0;
   box.dataset.track=s.tid;
@@ -142,29 +174,36 @@ function inspector(){
       hint.textContent=c.audio_id?"Times and fades are in beats.":count(c.notes.length, "note")+" · "+count(c.events.length, "controller event");region.append(hint);
     }
     if(t.instrument.startsWith("vst:")){
-      const alias=t.instrument.slice(4),entry=s.liveInstruments?.[alias]??s.instruments[alias],panel=section("VST parameters");
-      if(!entry)panel.append("Enable this instrument in Plugin library.");
-      else if(!entry.loaded)button(panel,"Load controls",async()=>{
-        try{
-          await api("/server/load",{aliases:[alias]});
-          s.instruments=(await api("/studio/instruments")).instruments;inspector();
-        }catch(e){error(e);}
-      });
-      else{
-        const params=Object.entries(entry.parameters);
-        if(!params.length)panel.append("No exposed controls");
-        if(Object.keys(t.parameters).length)button(panel,"Reset overrides",()=>setTrack({parameters:{}}));
-        for(const [k,p] of params){
-          const set=v=>setTrack({parameters:{...t.parameters,[k]:v}});
-          const value=t.parameters[k]??p.value;
-          if(typeof value==="number")field(panel,k,value,set,{min:p.minimum,max:p.maximum,step:p.step||"any"});
-          else{
-            const items=typeof value==="boolean"?["true","false"]:p.choices;
-            field(panel,k,String(value),v=>set(typeof value==="boolean"?v==="true":v),
-              {options:items.map(v=>`<option>${esc(v)}</option>`).join("")});
+      const alias=t.instrument.slice(4),panel=section("VST parameters");
+      // Loading controls must leave edits in other inspector fields intact.
+      refreshVst=()=>{
+        const entry=s.liveInstruments?.[alias]??s.instruments[alias];
+        panel.replaceChildren(panel.firstChild);
+        if(!entry)panel.append("Enable this instrument in Plugin library.");
+        else if(!entry.loaded && active())panel.append("Preparing live controls…");
+        else if(!entry.loaded)button(panel,"Load controls",async()=>{
+          try{
+            await api("/server/load",{aliases:[alias]});
+            s.instruments=(await api("/studio/instruments")).instruments;refreshVst?.();
+          }catch(e){error(e);}
+        });
+        else{
+          const params=Object.entries(entry.parameters);
+          if(!params.length)panel.append("No exposed controls");
+          if(Object.keys(t.parameters).length)button(panel,"Reset overrides",()=>setTrack({parameters:{}}));
+          for(const [k,p] of params){
+            const set=v=>setTrack({parameters:{...t.parameters,[k]:v}});
+            const value=t.parameters[k]??p.value;
+            if(typeof value==="number")field(panel,k,value,set,{min:p.minimum,max:p.maximum,step:p.step||"any"});
+            else{
+              const items=typeof value==="boolean"?["true","false"]:p.choices;
+              field(panel,k,String(value),v=>set(typeof value==="boolean"?v==="true":v),
+                {options:items.map(v=>`<option>${esc(v)}</option>`).join("")});
+            }
           }
         }
-      }
+      };
+      refreshVst();
     }
     const fx=section("Effects");
     for(const [k,title] of [["low_db","Low"],["mid_db","Mid"],["high_db","High"],["compression","Comp"],["delay","Delay"],["reverb","Reverb"]]){
@@ -244,10 +283,12 @@ export function bindPanels(){
   for(const b of document.querySelectorAll("[data-pane]")) b.onclick=()=>{
     s.pane=b.dataset.pane;pane(true);
   };
+  on("instruments",()=>updateBadges());
+  on("controls",()=>refreshVst?.());
   on("select",center=>{if(s.doc){headers();inspector();timeline();pane(center);}});
   on("peaks",()=>{if(s.pane==="mix")mixer();});
   on("document",({changed,center})=>{
-    if(!s.doc)return;
+    if(!s.doc){refreshVst=null;return;}
     const song=s.doc.song;
     $("stBpm").value=song.bpm;$("stMeter").value=song.beats_per_bar;
     $("stFrom").value=song.loop_start;$("stTo").value=song.loop_end;

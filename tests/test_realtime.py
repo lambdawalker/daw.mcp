@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -21,7 +21,7 @@ from daw.config.models import Settings
 from daw.realtime import benchmark
 from daw.realtime.engine import Engine
 from daw.realtime.protocol import Open, command
-from daw.realtime.worker import stream
+from daw.realtime.worker import serve, stream
 from daw.render.midi import InvalidRender
 from daw.studio.media import import_audio, inspect_wav
 from daw.studio.models import ProjectError, Song
@@ -74,6 +74,62 @@ class RealtimeTest(unittest.TestCase):
         engine = Engine(settings(sample_rate=16000), frames)
         engine.update(song or Song.model_validate(example()["song"]))
         return engine
+
+    def test_load_progress_is_per_instance_and_only_for_new_sounds(self):
+        song = Song.model_validate(example("vst:piano")["song"])
+        song.tracks[1].instrument = "vst:piano"
+        edited = song.model_copy(deep=True)
+        edited.tracks[1].mute = True
+        changed = edited.model_copy(deep=True)
+        changed.tracks[0].instrument = "vst:bass"
+        packets = []
+        pipe = Mock()
+        pipe.send_bytes.side_effect = lambda data: packets.append(json.loads(data))
+        pipe.poll.return_value = True
+        pipe.recv.side_effect = [(2, edited), (3, changed), None]
+
+        def load(*args, **kwargs):
+            self.assertEqual(packets[-1]["state"], "loading")
+            return LiveInstrument()
+
+        with patch("daw.render.engine.open_instrument", side_effect=load) as opened:
+            stream(pipe, settings(), Open(project="a", revision=1), Path("."), song)
+        self.assertEqual(opened.call_count, 3)
+        self.assertEqual(
+            [
+                (p["revision"], p["track"], p["alias"], p["state"])
+                for p in packets
+                if p["type"] == "instrument"
+            ],
+            [
+                (1, "lead", "piano", "loading"),
+                (1, "lead", "piano", "ready"),
+                (1, "bass", "piano", "loading"),
+                (1, "bass", "piano", "ready"),
+                (3, "lead", "bass", "loading"),
+                (3, "lead", "bass", "ready"),
+            ],
+        )
+        self.assertEqual(
+            [p["type"] for p in packets[:6]],
+            ["instrument", "instrument", "controls", "instrument", "instrument", "ready"],
+        )
+        self.assertEqual(
+            [p["alias"] for p in packets if p["type"] == "controls"], ["piano", "bass"]
+        )
+
+    def test_live_failure_never_reports_ready_or_leaks_native_errors(self):
+        pipe = MagicMock()
+        song = Song.model_validate(example("vst:piano")["song"])
+        with (
+            patch.dict(os.environ),
+            patch("daw.render.engine.open_instrument", side_effect=RuntimeError("private path")),
+        ):
+            serve(pipe, settings(), Open(project="a", revision=1), Path("."), song)
+        events = [json.loads(call.args[0]) for call in pipe.send_bytes.call_args_list]
+        self.assertEqual([item["type"] for item in events], ["instrument", "error"])
+        self.assertEqual(events[0]["state"], "loading")
+        self.assertNotIn("private path", str(events))
 
     def test_delivered_at_sample_offsets_and_persistent_across_parameter_edits(self):
         vst = LiveInstrument()
@@ -316,7 +372,30 @@ class LiveSocketTest(unittest.TestCase):
         with self.admin.websocket_connect(self.url, headers=self.headers) as ws:
             ws.send_text(self.token)
             ws.send_json({"project": self.project, "revision": 2})
-            self.assertIn("revision", ws.receive_json()["detail"])
+            conflict = ws.receive_json()
+            self.assertEqual(conflict["status"], 409)
+            self.assertIn("revision", conflict["detail"])
+
+    @unittest.skipUnless(os.environ.get("MDA_VST3"), "Requires Steinberg sample instruments")
+    def test_native_preload_before_play(self):
+        path = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
+        state = server.app.state
+        cfg = Settings(instruments={"piano": {"vst3": path, "plugin_name": "mda Piano"}})
+        self.enterContext(patch.object(state, "settings", cfg))
+        song = Song.model_validate(example("vst:piano")["song"])
+        song.tracks[1].instrument = "vst:piano"
+        self.project = state.studio.create(True, song)["id"]
+        ws = self.start()
+        updates = []
+        while (event := ws.receive_json())["type"] != "ready":
+            self.assertIn(event["type"], ("instrument", "controls"), event)
+            if event["type"] == "instrument":
+                updates.append((event["track"], event["state"]))
+        self.assertEqual(
+            updates,
+            [("lead", "loading"), ("lead", "ready"), ("bass", "loading"), ("bass", "ready")],
+        )
+        self.assertFalse(np.frombuffer(ws.receive_bytes(), dtype=np.float32).any())
 
     def test_real_worker_stream_and_concurrent_agent_update(self):
         ws = self.start()

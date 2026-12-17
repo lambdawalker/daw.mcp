@@ -92,8 +92,10 @@ async function show(){
   });
   try{
     await init;
-    await poll();
-    if(s.doc)emit("select",false);
+    const refresh=poll();
+    if(s.doc && !$("studioView").hidden)emit("show",refresh);
+    await refresh;
+    if(s.doc && !$("studioView").hidden)emit("select",false);
   }catch(e){init=null;$("studioView").textContent=e.message;}
 }
 document.addEventListener("host-view",show);

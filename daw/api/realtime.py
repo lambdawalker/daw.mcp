@@ -25,10 +25,13 @@ async def message(ws):
 
 
 async def forward(ws, worker, setup, timeout):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    connected = False
     while True:
         # Never unpickle plugin-process data. PCM frames are fixed size and
         # control updates use a separate JSON envelope on the same private pipe.
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout_at(deadline):
             packet = await asyncio.to_thread(worker.pipe.recv_bytes, 4 * 1024**2)
         if packet.startswith(b"\0"):
             if setup.output != "browser" or len(packet) != 1 + 8 * setup.frames:
@@ -39,7 +42,13 @@ async def forward(ws, worker, setup, timeout):
             await ws.send_json(status)
             if status["type"] == "error":
                 return
-            timeout = 10
+            # Initial load progress shares the full startup budget. A later
+            # instrument change can also outlast the normal stream heartbeat.
+            if status["type"] == "ready":
+                connected = True
+            if connected:
+                loading = status["type"] == "instrument" and status["state"] == "loading"
+                deadline = loop.time() + (timeout if loading else 10)
 
 
 async def controls(ws, queue):
@@ -117,13 +126,21 @@ def register(app, state, authority, token, refresh):
                     await ws.close(code=1008)
                     return
                 setup = Open.model_validate_json(await message(ws))
-            if lock.locked():
-                raise ProjectError("Real-time audio is already open in another Studio tab.")
-            async with lock:
+            # Switching projects can connect before the old worker has exited.
+            # Never take ownership away from an active dashboard.
+            try:
+                await asyncio.wait_for(lock.acquire(), timeout=2)
+            except TimeoutError:
+                raise ProjectError(
+                    "Real-time audio is already open in another Studio tab."
+                ) from None
+            try:
                 if not hasattr(state, "studio"):
                     raise ProjectError("The host is starting.")
                 await refresh(state)
                 await bridge(ws, state, setup)
+            finally:
+                lock.release()
         except WebSocketDisconnect:
             return
         except (
@@ -141,7 +158,10 @@ def register(app, state, authority, token, refresh):
                 else "Real-time audio stopped. Check the audio device and plugins, then reconnect."
             )
             with suppress(WebSocketDisconnect, RuntimeError, OSError):
-                await ws.send_json({"type": "error", "detail": detail})
+                error = {"type": "error", "detail": detail}
+                if isinstance(exc, ProjectError):
+                    error["status"] = exc.status
+                await ws.send_json(error)
         finally:
             with suppress(WebSocketDisconnect, RuntimeError, OSError):
                 await ws.close()

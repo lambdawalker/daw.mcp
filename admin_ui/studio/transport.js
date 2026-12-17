@@ -68,7 +68,7 @@ function pause(){
 }
 function stop(){
   if(s.recording){finishRecording();return;}
-  if(rt.active())rt.send("stop");else pause();
+  if(rt.ready())rt.send("stop");else pause();
   s.beat=s.loop?s.doc.song.loop_start:0;updateClock();
 }
 function seek(beat){
@@ -102,7 +102,14 @@ async function play(){
   if(!s.doc||s.recording||s.arming)return;
   if(s.playing||s.pending){pause();return;}
   if(rt.active()){
-    if(!rt.ready()){notice("Waiting for the live instruments to load.");return;}
+    if(!rt.ready()){
+      rt.resumeAudio();
+      s.pending=true;
+      $("stPlay").innerHTML=icon("s-pause");
+      $("stPlay").setAttribute("aria-label","Cancel playback");
+      status("Play when ready…");
+      return;
+    }
     rt.send("play",{beat:s.beat,loop:s.loop});
     s.pending=true;return;
   }
@@ -339,7 +346,7 @@ export function bindTransport(){
         s.playing=playing;s.pending=false;
         $("stPlay").innerHTML=icon(playing?"s-pause":"s-play");
         $("stPlay").setAttribute("aria-label",playing?"Pause":"Play");
-        status(playing?"Real time · Playing":"Real time · Ready");
+        status(playing?"Live preview · Playing":"Live preview · Ready");
       }
       if(s.beat!==data.beat){s.beat=data.beat;updateClock();}
     }
@@ -435,6 +442,7 @@ function bindFollow() {
     if(following){off();notice();return;}
     if(!s.doc?.shared||s.recording)return;
     audio();
+    rt.resumeAudio();
     following=projectUrl();toggle.setAttribute("aria-pressed","true");
     notice("Invited agents can control playback while this shared project is open. Click AI playback again to disconnect.");
     check();

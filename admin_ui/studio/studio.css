@@ -79,6 +79,19 @@
 #stTrackList { overflow: hidden; min-height: 0; flex: 1; }
 .st-track { height: var(--row); padding: 8px 10px 7px 12px; border-left: 4px solid var(--color); background: var(--rack); border-bottom: 1px solid var(--edge); display: grid; gap: 3px; cursor: pointer; }
 .st-track.current { background: #2a313a; }
+.st-vst { flex: none; display: grid; width: 15px; height: 15px; place-items: center; color: #aab5c1; border-radius: 50%; }
+#studioView .st-vst svg { width: 15px; height: 15px; stroke-width: 2; }
+.st-vst[data-state=idle] { border: 1.5px solid #7c8996; transform: scale(.65); }
+.st-vst[data-state=ready] { color: #122b24; background: var(--accent); }
+#studioView .st-vst[data-state=ready] svg { width: 12px; height: 12px; stroke-width: 3; }
+.st-vst:is([data-state=failed],[data-state=missing]) { color: #ff9996; }
+.st-vst[data-state=loading], #stRealtime[aria-busy=true] i {
+  border: 2px solid #f5bd6b; border-right-color: transparent;
+  background: transparent; box-shadow: none; animation: spin .85s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-vst[data-state=loading], #stRealtime[aria-busy=true] i { animation: none; }
+}
 .st-track strong { font-weight: 600; color: var(--color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #studioView .st-track small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 #studioView .st-track input { width: 70px; accent-color: var(--color); }
@@ -173,8 +186,9 @@
   #studioView .st-dock-tabs svg { display: none; }
   #studioView .st-tools { min-height: 49px; }
 }
-#stRealtime i { width: 7px; height: 7px; border-radius: 50%; background: #808892; }
-#stRealtime[aria-pressed=true] i { background: var(--accent); box-shadow: 0 0 6px #63e4bf66; }
+#stRealtime i { width: 11px; height: 11px; border-radius: 50%; }
+#stRealtime[aria-pressed=false] i { background: #808892; }
+#stRealtime[aria-pressed=true][aria-busy=false] i { background: var(--accent); box-shadow: 0 0 6px #63e4bf66; }
 #stPanic { color: #ffb5ac; }
 #stPerformance { color: var(--accent); }
 #stPerformance.warning { color: #f4ba6c; }

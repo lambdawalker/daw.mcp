@@ -1,9 +1,11 @@
 """Playwright interaction with the real shared edit routes and Web Audio output."""
 
+import multiprocessing
 import os
 import secrets
 import tempfile
 import wave
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -14,9 +16,26 @@ from daw.api import server
 from daw.config.files import read_config
 from daw.config.store import SettingsStore
 from daw.host.status import HostStatus
+from daw.realtime.worker import Worker, serve
+from daw.studio.models import Song
 from daw.studio.store import Studio
 from tests.browser_selection import BrowserTest, catalog
 from tests.fixtures import ensemble
+from tests.test_realtime import LiveInstrument
+from tests.test_studio import example
+
+
+def staged_worker(*args, gates):
+    """Run the real worker and socket, pausing just the native plugin opens."""
+    loading = iter(gates)
+
+    def load(spec):
+        if spec.vst3.endswith("broken.vst3") or not next(loading).wait(12):
+            raise RuntimeError("Cannot open test instrument")
+        return LiveInstrument()
+
+    with patch("daw.render.engine.open_instrument", side_effect=load):
+        serve(*args)
 
 
 class StudioBrowserTest(BrowserTest):
@@ -97,6 +116,7 @@ class StudioBrowserTest(BrowserTest):
         expect(page.locator("#stClock")).not_to_have_text("0:00.000")
         page.locator("#stStop").click()
         page.locator("[data-pane=mix]").click()
+        page.locator("#stRealtime").click()
         page.locator("#stLive").click()
         page.locator("#stPlay").click()
         expect(page.locator("#stOperation")).to_contain_text("Live mix", timeout=15000)
@@ -170,6 +190,8 @@ class StudioBrowserTest(BrowserTest):
         self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
         self.store.path.write_text("sample_rate: 16000\nmax_parts: 2\nmax_events: 100\n")
         page.locator("#stDemo").click()
+        expect(page.locator("#stNotice")).to_contain_text("Live playback exceeds")
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")
         page.locator("#stShare").click()
         page.locator("#stAccept").click()
         expect(page.locator("#stShare")).to_have_text("Shared with AI")
@@ -195,14 +217,22 @@ class StudioBrowserTest(BrowserTest):
         page.locator("#saveSettings").click()
         expect(page.locator("#settingsMessage")).to_contain_text("Settings saved")
         self.assertEqual(self.store.read().max_parts, 5)
-        page.locator("#toStudio").click()
+        # Press Play before the dashboard finishes refreshing the saved limits.
+        waiting = []
+        page.route("**/api/studio/projects", lambda route: waiting.append(route), times=1)
+        with page.expect_request("**/api/studio/projects"):
+            page.locator("#toStudio").click()
         page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Cancel playback")
+        waiting[0].continue_()
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
+        expect(page.locator("#stPerformance")).to_be_visible()
         page.locator("#stStop").click()
 
     def test_export_uses_current_host_settings_after_playback(self):
         page = self.page
         page.locator("#stDemo").click()
+        page.locator("#stRealtime").click()
         page.locator("#stPlay").click()
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
         page.locator("#stStop").click()
@@ -218,12 +248,86 @@ class StudioBrowserTest(BrowserTest):
             with wave.open(str(download.value.path()), "rb") as wav:
                 self.assertEqual(wav.getsampwidth(), 2)
 
+    def test_project_preloads_tracks_and_cancels_pending_play(self):
+        page = self.page
+        path = self.store.path.with_name("instruments.yaml")
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_text(
+            "instruments:\n  piano: {vst3: piano.vst3}\n  broken: {vst3: broken.vst3}\n"
+        )
+        gates = [multiprocessing.get_context("spawn").Event() for _ in range(2)]
+        worker = partial(Worker, target=partial(staged_worker, gates=gates))
+        self.enterContext(patch("daw.api.realtime.Worker", worker))
+        song = Song.model_validate(example("vst:piano")["song"])
+        song.tracks[1].instrument = "vst:piano"
+        self.host.studio.create(True, song)
+        badges = page.locator("#stTrackList .st-vst")
+        expect(badges.first).to_have_attribute("data-state", "loading", timeout=10000)
+        expect(badges.last).to_have_attribute("data-state", "queued")
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Play")
+        expect(page.locator("#stInspector")).not_to_contain_text("Load controls")
+        page.locator("[data-pane=mix]").click()
+        name = page.locator("#stInspector [aria-label=Name]")
+        name.focus()
+        gates[0].set()
+        expect(badges.first).to_have_attribute("data-state", "ready")
+        expect(badges.last).to_have_attribute("data-state", "loading")
+        expect(page.locator("#stInspector [aria-label=dynamics]")).to_be_visible()
+        expect(name).to_be_focused()
+        expect(page.locator("#stMix .st-vst").first).to_have_attribute("data-state", "ready")
+        page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Cancel playback")
+        page.locator("#stStop").click()
+        gates[1].set()
+        expect(badges.last).to_have_attribute("data-state", "ready")
+        expect(page.locator("#stPerformance")).to_be_visible()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Play")
+        expect(page.locator("#stClock")).to_have_text("0:00.000")
+        page.locator("#stPlay").click()
+        expect(page.locator("#stPeak")).not_to_have_text("– dB")
+        page.locator("#stStop").click()
+        page.locator("#stInspector [aria-label=Sound]").select_option("vst:broken")
+        expect(badges.first).to_have_attribute("data-state", "failed")
+        expect(badges.last).to_have_attribute("data-state", "idle")
+        expect(page.locator("#stNotice")).to_contain_text("Could not load broken")
+        page.locator("#stUndo").click()
+        expect(page.locator("#stSaved")).to_contain_text("Rev 3")
+        page.locator("#stRealtime").click()
+        expect(badges.last).to_have_attribute("data-state", "ready")
+
+    def test_switch_projects_and_return_with_automatic_preview(self):
+        page = self.page
+        page.locator("#stDemo").click()
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#stFollow")).to_be_hidden()
+        expect(page.locator(".st-vst")).to_have_count(0)
+        first = page.locator("#stProjects").input_value()
+        page.locator("#stNew").click()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stFirstTrack")).to_be_visible()
+        page.locator("#stProjects").select_option(first)
+        expect(page.locator(".st-track")).to_have_count(5)
+        page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
+        expect(page.locator("#stPerformance")).to_be_visible()
+        page.locator("#toServer").click()
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")
+        page.locator("#toStudio").click()
+        expect(page.locator("#stPerformance")).to_be_visible(timeout=12000)
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Play")
+        page.locator("#stRealtime").click()
+        page.locator("#toServer").click()
+        page.locator("#toStudio").click()
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")
+
     def enable_realtime(self, midi=False):
         page = self.page
-        page.locator("#stRealtime").click()
+        page.locator("#stAudioSettings").click()
         page.locator("#stForm select[name=output]").select_option("browser")
         page.locator("#stForm select[name=frames]").select_option("128")
         if midi:
+            page.locator("#stForm input[name=keyboard]").check()
             page.locator("#stForm input[name=midi]").check()
         page.locator("#stAccept").click()
         expect(page.locator("#stPerformance")).to_contain_text("128 frames", timeout=15000)

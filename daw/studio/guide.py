@@ -59,7 +59,7 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
    An optional realtime object in the response reports the live revision, frames per
    block, and cumulative late and dropouts counts. In this mode the host automatically
    picks up shared edits during playback. Group edits into a batch and allow time to load
-   new instruments. If dropouts increase, suggest a larger buffer in Studio > Real time.
+   new instruments. If dropouts increase, suggest a larger buffer in Studio > Live preview settings.
    Live playback can exceed export duration limits. Use /render for final audio.
 8. For private analysis append /stream or /analyze to the shared project URL.
    POST {"revision":N,"start":0,"end":4} for the first four beats. End is exclusive

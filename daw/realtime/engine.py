@@ -205,7 +205,7 @@ class Engine:
         self.inputs = set()
         self.tick = np.arange(round(0.032 * self.rate)) / self.rate
 
-    def update(self, song):
+    def update(self, song, *, on_load=None):
         check_live(song, self.settings)
         if any(t.alias and t.alias not in self.settings.instruments for t in song.tracks):
             raise ProjectError("A live instrument is unavailable. Choose an enabled sound.")
@@ -232,10 +232,16 @@ class Engine:
         channels = {}
         for t in song.tracks:
             channel = self.channels.get(t.id)
-            if channel is None or channel.track.instrument != t.instrument:
+            create = channel is None or channel.track.instrument != t.instrument
+            report = on_load if create and t.alias else None
+            if report:
+                report(t, None)
+            if create:
                 channel = Channel(t, self.settings, self.frames)
             channel.configure(t, seconds, song.end)
             channels[t.id] = channel
+            if report:
+                report(t, channel)
         self.channels = channels
         self.inputs = {pair for pair in self.inputs if pair[0] in channels}
         self.solo = any(t.solo for t in song.tracks)
