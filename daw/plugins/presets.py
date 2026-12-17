@@ -1,0 +1,272 @@
+"""Local-only native editor drafts and explicitly committed instrument states."""
+
+import multiprocessing
+import os
+import secrets
+import threading
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Annotated
+
+from fastapi import HTTPException
+from pydantic import Field
+
+from daw.config.files import staged
+from daw.config.models import Settings
+from daw.plugins.inventory import Plugin
+from daw.plugins.models import Preset, Sound
+from daw.plugins.window import prepare_desktop, show_editor
+from daw.render.pool import RenderPool
+from daw.schema import Alias, StrictModel
+
+MAX_STATE = 128 * 1024**2
+Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+DraftID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{24}$")]
+
+
+class OpenSound(StrictModel):
+    revision: Revision
+    source: Alias
+    original: Alias | None = None
+
+
+class SaveSound(Sound):
+    revision: Revision
+    alias: Alias
+    original: Alias | None = None
+    draft: DraftID | None = None
+
+
+class DeleteSound(StrictModel):
+    revision: Revision
+    alias: Alias
+
+
+class Discard(StrictModel):
+    draft: DraftID
+
+
+def fingerprint(spec):
+    return Plugin(Path(spec.vst3), "", spec.plugin_name).fingerprint()
+
+
+def capture(pipe, spec, stamp, title, rate):
+    """The plugin and its GUI live only on this child process's main thread."""
+    os.environ.pop("DAW_API_TOKEN", None)
+    prepare_desktop()
+    from daw.plugins.instruments import open_instrument
+
+    with pipe:
+        if not stamp or fingerprint(spec) != stamp:
+            raise ValueError("Instrument changed")
+        plugin = open_instrument(spec)
+        plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
+        pipe.send_bytes(b"open")
+        show_editor(plugin, title + " · daw.mcp")
+        data = bytes(plugin.raw_state)
+        if not 0 < len(data) <= MAX_STATE:
+            raise ValueError("Empty or oversized state")
+        pipe.send_bytes(data)
+
+
+class Draft:
+    def __init__(self, request, spec, host):
+        self.request, self.spec, self.host = request, spec, host
+        self.id = secrets.token_urlsafe(18)
+        self.stamp = fingerprint(spec)
+        if not self.stamp:
+            raise HTTPException(409, "Check the enabled plugin installation.")
+        self.data = None
+        self.status = "opening"
+        self.pool = self.directory = None
+        ctx = multiprocessing.get_context("spawn")
+        reader, writer = ctx.Pipe(duplex=False)
+        self.process = ctx.Process(
+            target=capture,
+            daemon=True,
+            args=(writer, spec, self.stamp, request.original or request.source, host.sample_rate),
+        )
+        with writer:
+            self.process.start()
+        self.thread = threading.Thread(target=self.watch, args=(reader,), daemon=True)
+        self.thread.start()
+
+    def watch(self, reader):
+        try:
+            with reader:
+                if (
+                    not reader.poll(self.host.render_timeout_seconds)
+                    or reader.recv_bytes(16) != b"open"
+                ):
+                    raise ValueError("Cannot start editor")
+                self.status = "open"
+                # The user can take as long as needed to choose a library.
+                data = reader.recv_bytes(MAX_STATE)
+            self.process.join(5)
+            if not data or self.process.exitcode != 0:
+                raise ValueError("The plugin did not return a usable state")
+            self.data, self.status = data, "ready"
+        except (ValueError, OSError, EOFError):
+            self.status = "failed"
+        finally:
+            if self.process.is_alive():
+                self.process.kill()
+            self.process.join(5)
+
+    def view(self):
+        return {**self.request.model_dump(), "id": self.id, "status": self.status}
+
+    def verify(self):
+        if self.status != "ready" or not self.data or fingerprint(self.spec) != self.stamp:
+            raise HTTPException(409, "Close the editor and wait for a valid snapshot.")
+
+    def audition(self, note):
+        self.verify()
+        if not self.pool:
+            # Restore in a new native instance, just as a future track will.
+            self.directory = TemporaryDirectory()
+            path = Path(self.directory.name) / "draft.vststate"
+            path.write_bytes(self.data)
+            spec = self.spec.model_copy(update={"state": str(path), "preset": None, "defaults": {}})
+            spec._configured = None
+            settings = Settings(**self.host.model_dump(), instruments={note.alias: spec})
+            self.pool = RenderPool(settings, lambda *_: None)
+        return note.render(self.pool)
+
+    def close(self):
+        if self.thread.is_alive() and self.process.is_alive():
+            self.process.kill()
+        self.thread.join(6)
+        if not self.thread.is_alive():
+            self.process.close()
+        if self.pool:
+            self.pool.close()
+        if self.directory:
+            self.directory.cleanup()
+
+
+class Presets:
+    """One private draft per desktop. No client-supplied file paths or state blobs."""
+
+    def __init__(self, library, host):
+        self.library = library
+        self.host = host
+        self.lock = threading.Lock()
+        self.draft = None
+
+    def close(self):
+        with self.lock:
+            self._discard()
+
+    def _discard(self):
+        if self.draft:
+            self.draft.close()
+            self.draft = None
+
+    def current(self, key):
+        if not self.draft or self.draft.id != key:
+            raise HTTPException(409, "This editor session is no longer available.")
+        return self.draft
+
+    def discard(self, request):
+        with self.lock:
+            self.current(request.draft)
+            self._discard()
+
+    def list(self):
+        with self.lock:
+            settings, version = self.library.presets()
+            return {
+                "revision": version,
+                "sources": {
+                    key: spec.plugin_name or Path(spec.vst3).stem
+                    for key, spec in settings.instruments.items()
+                },
+                "sounds": {
+                    key: {**p.public(), "enabled": p.source in settings.instruments}
+                    for key, p in settings.configured_instruments.items()
+                },
+                "draft": self.draft.view() if self.draft else None,
+            }
+
+    def open(self, request):
+        with self.lock:
+            if self.draft:
+                raise HTTPException(409, "Save or discard the current editor draft first.")
+            settings, _ = self.library.presets(request.revision)
+            spec = settings.instruments.get(request.source)
+            if not spec:
+                raise HTTPException(409, "Choose an enabled VST.")
+            if request.original:
+                original = settings.configured_instruments.get(request.original)
+                if not original or original.source != request.source:
+                    raise HTTPException(409, "Choose the saved sound's original plugin.")
+                spec = original.resolve(spec, self.library.path)
+            self.draft = Draft(request, spec, self.host())
+            return self.draft.view()
+
+    def audition(self, note, key):
+        with self.lock:
+            draft = self.current(key)
+            self.library.presets(draft.request.revision)
+            if note.alias != draft.request.source:
+                raise HTTPException(409, "Choose the draft's instrument.")
+            return draft.audition(note)
+
+    def save(self, request):
+        with self.lock:
+            draft = self.current(request.draft) if request.draft else None
+            if draft:
+                target = OpenSound(
+                    revision=request.revision, source=request.source, original=request.original
+                )
+                if draft.request != target:
+                    raise HTTPException(409, "This draft belongs to another sound.")
+                draft.verify()
+            elif self.draft:
+                raise HTTPException(409, "Save or discard the current editor draft first.")
+
+            def edit(settings):
+                records = settings.configured_instruments
+                alias = request.alias
+                if (
+                    alias in settings.instruments
+                    or alias in settings.disabled_instruments
+                    or (alias in records and request.original != alias)
+                ):
+                    raise HTTPException(409, "Alias already in use. Choose a unique alias.")
+                old = records.pop(request.original, None)
+                if request.original and (not old or old.source != request.source):
+                    raise HTTPException(409, "The original sound has changed.")
+                if not draft and not old:
+                    raise HTTPException(409, "Capture a sound in the editor first.")
+                digest = sha256(draft.data).hexdigest() if draft else old.digest
+                preset = Preset(
+                    source=request.source,
+                    description=request.description,
+                    articulations=request.articulations,
+                    digest=digest,
+                )
+                if draft:
+                    path = preset.path(self.library.path)
+                    if path.resolve() != path.absolute():
+                        raise HTTPException(409, "Use a local, physical patches directory.")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if not path.exists() or sha256(path.read_bytes()).hexdigest() != digest:
+                        with staged(path, draft.data) as temp:
+                            temp.replace(path)
+                records[alias] = preset
+
+            self.library.presets(request.revision, edit)
+            self._discard()
+
+    def delete(self, request):
+        def edit(settings):
+            if not settings.configured_instruments.pop(request.alias, None):
+                raise HTTPException(404, "Saved instrument not found.")
+
+        with self.lock:
+            if self.draft:
+                raise HTTPException(409, "Save or discard the current editor draft first.")
+            self.library.presets(request.revision, edit)

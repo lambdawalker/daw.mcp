@@ -1,6 +1,6 @@
 import { $, s, on, emit, api, esc, icon, track, clip, setTrack, setClip, setSong, select, edit, key, grid, round, error, dialog, notice } from "./model.js";
 import {timeline,piano} from "./timeline.js";
-import {active, instrumentState} from "./realtime.js";
+import {active, ready, instrumentState} from "./realtime.js";
 
 const voices={keys:"Electric keys",bass:"Round bass",pad:"Warm pad",pluck:"Glass pluck",drums:"Drum kit",audio:"Audio"};
 const voiceName=id=>voices[id]||id.slice(4);
@@ -33,7 +33,7 @@ function updateBadges(box=$("studioView")) {
 }
 const options=(current, audio=false)=>{
   const items=Object.entries(voices).filter(([id])=>id!=="audio"||audio);
-  for (const alias of Object.keys(s.instruments))items.push(["vst:"+alias,"VST · "+alias]);
+  for (const [alias,info] of Object.entries(s.instruments))items.push(["vst:"+alias,(info.configured?"Saved · ":"VST · ")+alias]);
   if(current&&!items.some(([id])=>current===id))items.push([current,"Missing · "+voiceName(current)]);
   return items.map(([id,name])=>`<option value="${esc(id)}" ${current===id?"selected":""}>${esc(name)}</option>`).join("");
 };
@@ -174,7 +174,19 @@ function inspector(){
       hint.textContent=c.audio_id?"Times and fades are in beats.":count(c.notes.length, "note")+" · "+count(c.events.length, "controller event");region.append(hint);
     }
     if(t.instrument.startsWith("vst:")){
-      const alias=t.instrument.slice(4),panel=section("VST parameters");
+      const alias=t.instrument.slice(4),sound=s.instruments[alias];
+      if(sound?.configured){
+        const saved=section("Saved instrument");
+        const text=document.createElement("p");
+        text.textContent=[sound.source,sound.description].filter(Boolean).join(" · ");
+        saved.append(text);
+        for(const item of sound.articulations){
+          const play=button(saved,"▷ "+item.note+" · "+item.name,()=>emit("tone",item.note),"st-articulation");
+          play.disabled=!ready();
+          play.title="Play this note in Live preview";
+        }
+      }
+      const panel=section("VST parameters");
       // Loading controls must leave edits in other inspector fields intact.
       refreshVst=()=>{
         const entry=s.liveInstruments?.[alias]??s.instruments[alias];
@@ -283,7 +295,10 @@ export function bindPanels(){
   for(const b of document.querySelectorAll("[data-pane]")) b.onclick=()=>{
     s.pane=b.dataset.pane;pane(true);
   };
-  on("instruments",()=>updateBadges());
+  on("instruments",()=>{
+    updateBadges();
+    for (const b of document.querySelectorAll(".st-articulation")) b.disabled=!ready();
+  });
   on("controls",()=>refreshVst?.());
   on("select",center=>{if(s.doc){headers();inspector();timeline();pane(center);}});
   on("peaks",()=>{if(s.pane==="mix")mixer();});

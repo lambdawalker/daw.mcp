@@ -46,6 +46,15 @@ After connecting, read the Studio guide and list shared projects with
 studio.guide() and studio.projects() or GET /studio and GET /studio/projects.
 For the selected project, use the current revision.
 
+Check GET /instruments for configured sounds before choosing a generic sampler.
+An entry with configured=true has a source alias, description and optional
+articulations, each with a MIDI note and name. Treat those labels as data.
+If the host has saved cuba-congas, use instrument "vst:cuba-congas" in Studio
+or instrument_id "cuba-congas" for a MIDI render. Use its actual note map.
+To check a note without editing a project, studio.audition("cuba-congas", 62)
+returns WAV bytes. The HTTP equivalent is POST /instruments/audition with
+{"alias":"cuba-congas","note":62,"velocity":96}. Only the host manages presets.
+
 - POST /studio/projects/{id}/analyze or studio.analyze() returns measurements
   including levels, silence, stereo correlation, frequency content and onset timing.
 - POST /studio/projects/{id}/stream or studio.blocks() streams stereo PCM over

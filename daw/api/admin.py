@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 import yaml
@@ -12,13 +13,14 @@ from pydantic import Field, ValidationError
 
 from daw import ROOT
 from daw.api import realtime
-from daw.api.server import load_instruments, refresh
+from daw.api.server import audition_wav, load_instruments, refresh
 from daw.api.studio import studio_router
 from daw.config.models import HostSettings
 from daw.config.parallel import MAX_MANUAL_CHECKS
 from daw.config.store import SettingsConflict, SettingsStore
+from daw.plugins.presets import DeleteSound, Discard, DraftID, OpenSound, Presets, SaveSound
 from daw.plugins.whitelist import Whitelist
-from daw.render.requests import LoadSelection
+from daw.render.requests import Audition, LoadSelection
 from daw.schema import MAX_INSTRUMENTS, Alias, StrictModel
 
 HOST = "127.0.0.1"
@@ -35,6 +37,10 @@ class PluginID(StrictModel):
 
 class OpenEditor(PluginID):
     member: int | None = Field(default=None, ge=0)
+
+
+class PlaySound(Audition):
+    draft: DraftID | None = None
 
 
 class Selection(PluginID):
@@ -78,6 +84,10 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
     try:
         return model.model_validate_json(data)
     except ValidationError as exc:
+        if model in (OpenSound, SaveSound, DeleteSound, Discard, PlaySound):
+            raise HTTPException(
+                422, "Check the alias and MIDI values. Each note needs a unique number and a name."
+            ) from None
         if model is SettingsEdit:
             error = exc.errors()[0]
             field = ".".join(map(str, error["loc"])) or "Settings"
@@ -95,7 +105,18 @@ def create_admin(
     token: str, port: int, library: Whitelist, state=None, *, settings: SettingsStore | None = None
 ) -> FastAPI:
     settings = settings or SettingsStore()
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    presets = Presets(library, settings.read)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(presets.close)
+
+    app = FastAPI(
+        docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False, lifespan=lifespan
+    )
     authority = f"{HOST}:{port}"
     auth = f"Bearer {token}".encode()
 
@@ -196,6 +217,42 @@ def create_admin(
         target = await payload(request, OpenEditor)
         return await run(library.open_editor, target.id, target.member)
 
+    @app.get("/api/presets")
+    async def sounds():
+        return await host_settings(presets.list)
+
+    @app.post("/api/presets/open")
+    async def open_sound(request: Request):
+        return await host_settings(presets.open, await payload(request, OpenSound))
+
+    @app.post("/api/presets/save")
+    async def save_sound(request: Request):
+        await host_settings(presets.save, await payload(request, SaveSound, 65536))
+        return await host_settings(presets.list)
+
+    @app.post("/api/presets/delete")
+    async def delete_sound(request: Request):
+        await host_settings(presets.delete, await payload(request, DeleteSound))
+        return await host_settings(presets.list)
+
+    @app.post("/api/presets/discard")
+    async def discard(request: Request):
+        await run(presets.discard, await payload(request, Discard))
+        return await host_settings(presets.list)
+
+    @app.post("/api/presets/audition")
+    async def play_sound(request: Request):
+        note = await payload(request, PlaySound)
+        if note.draft:
+            return await audition_wav(presets.audition, note, note.draft)
+        if state is None or not hasattr(state, "worker"):
+            raise HTTPException(409, "Start the DAW server to audition saved instruments.")
+        await refresh(state)
+        if state.lock.locked():
+            raise HTTPException(429, "Renderer busy. Try again in a moment.")
+        async with state.lock:
+            return await audition_wav(note.render, state.worker)
+
     @app.post("/api/whitelist")
     async def change(request: Request):
         edit = await payload(request, Change)
@@ -235,6 +292,10 @@ def create_admin(
     @app.get("/settings.js")
     def settings_script():
         return FileResponse(UI / "settings.js", media_type="text/javascript")
+
+    @app.get("/presets.js")
+    def presets_script():
+        return FileResponse(UI / "presets.js", media_type="text/javascript")
 
     @app.get("/plugin_filters.js")
     def filters():

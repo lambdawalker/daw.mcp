@@ -165,6 +165,7 @@ class ActivityLog:
             "/catalog",
             "/instruments",
             "/instruments/load",
+            "/instruments/audition",
             "/render",
         }:
             return await self.app(scope, receive, send)

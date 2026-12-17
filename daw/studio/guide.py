@@ -34,6 +34,17 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
    optional control number for CC. Pitch bend is -8192..8191. Events go to VST and MIDI.
    Voices are keys, pad, pluck, bass and drums (36 kick, 38 snare, 42 hat), or vst:ALIAS
    from GET /instruments. Use GET /catalog to propose better sounds. Never enable plugins.
+   GET /studio/instruments returns the same aliases under instruments. A configured
+   alias restores a saved VST state per track. Its source, description and optional
+   articulations (e.g. [{"note":62,"name":"Open tone"}]) describe the saved sound.
+   Use the actual mapped numbers as note pitches. Labels do not transpose MIDI.
+   If available, assign a saved sound with an operation like
+   {"op":"set_track","track":"lead","values":{"instrument":"vst:cuba-congas","parameters":{}}}.
+   Audition without writing to a project via POST /instruments/audition with
+   {"alias":"cuba-congas","note":62,"velocity":96,"channel":0,"duration_ms":400}.
+   Only alias and note are required. Note 0–127, velocity 1–127, channel 0–15,
+   duration_ms 30–3000. Returns audio/wav and X-Audio-Metrics. Ask the host to
+   create or change a sound in Saved instruments. Never request raw plugin state.
    Use POST /instruments/load to inspect exposed parameters. A track accepts parameters,
    channel 0–15, mute, solo, gain_db, pan, automation (ordered {beat,gain_db} points
    added to the fader), fx (low_db, mid_db, high_db in -18..18, compression, delay and

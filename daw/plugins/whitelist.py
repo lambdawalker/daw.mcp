@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 import yaml
@@ -149,6 +150,61 @@ class Whitelist:
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return raw if raw is not None else EMPTY_LIBRARY
+
+    def presets(self, revision=None, edit=None):
+        """Serialize sound edits with plugin approvals, without holding the lock for a GUI."""
+        with self._lock:
+            raw = self._read()
+            version = sha256(raw).hexdigest()
+            if revision is not None and revision != version:
+                raise HTTPException(409, "Library changed. Reload the saved sounds first.")
+            settings = parse_instruments(raw, self.path)
+            if edit is None:
+                return settings, version
+            if self._reserved and raw != self.raw:
+                raise HTTPException(409, "Library changed during checks. Rescan first.")
+            if raw != self.raw:
+                self._refresh(raw)
+            previous = settings.configured_instruments.copy()
+            edit(settings)
+            records = settings.configured_instruments
+            if records.keys() & self._reserved.keys():
+                raise HTTPException(409, "This alias is currently being checked.")
+            document = editable(raw)
+            if records:
+                # Quote user labels and aliases even if they look like YAML booleans.
+                quote = SingleQuotedScalarString
+                document["configured_instruments"] = {
+                    quote(alias): {
+                        "source": quote(item.source),
+                        "digest": quote(item.digest),
+                        "description": quote(item.description),
+                        "articulations": [
+                            {"note": a.note, "name": quote(a.name)} for a in item.articulations
+                        ],
+                    }
+                    for alias, item in records.items()
+                }
+            else:
+                document.pop("configured_instruments", None)
+            updated = encode(document)
+            if parse_instruments(updated, self.path) != settings:
+                raise HTTPException(409, "Cannot safely preserve this library.")
+            self._save(updated, [])
+            retained = {p.path(self.path) for p in records.values()}
+            retained.update(
+                Path(s.state)
+                for s in (*settings.instruments.values(), *settings.disabled_instruments.values())
+                if s.state
+            )
+            for preset in previous.values():
+                target = preset.path(self.path)
+                try:
+                    if target not in retained and target.resolve() == target.absolute():
+                        target.unlink(missing_ok=True)
+                except OSError:
+                    logging.warning("Unable to clean up an unused configured instrument state")
+            return settings, sha256(updated).hexdigest()
 
     def scan(self, full: bool) -> dict:
         roots = fixed_drives() if full else standard_folders()
@@ -336,7 +392,11 @@ class Whitelist:
     def _add(settings: InstrumentLibrary, check: Check) -> None:
         alias, plugin = check.alias, check.plugin
         active, inactive = settings.instruments, settings.disabled_instruments
-        if alias in active or (not plugin.alias and alias in inactive):
+        if (
+            alias in settings.configured_instruments
+            or alias in active
+            or (not plugin.alias and alias in inactive)
+        ):
             raise HTTPException(409, f"Alias '{alias}' is already in use. Choose another.")
         active[alias] = (
             inactive.pop(alias)

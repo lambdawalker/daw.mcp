@@ -108,6 +108,17 @@ class Studio:
     def projects(self):
         return self.request(PROJECTS)["projects"]
 
+    def audition(self, alias, note, *, velocity=96, channel=0, duration_ms=400):
+        """Return WAV bytes for one enabled sound without changing the project."""
+        payload = dict(
+            alias=alias, note=note, velocity=velocity, channel=channel, duration_ms=duration_ms
+        )
+        with self._request("/instruments/audition", payload) as response:
+            data = response.read(4 * 1024**2)
+            if data[:4] != b"RIFF" or data[8:12] != b"WAVE" or response.read(1):
+                raise ValueError("Invalid audition audio")
+            return data
+
     def select(self, project=None):
         self.project = identifier(choose(self.projects(), project, "project"))
         return self

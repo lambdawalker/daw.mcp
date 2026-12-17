@@ -342,6 +342,12 @@ class ClientTest(PreviewFixture):
             self.assertIn("studio.analyze()", guide)
             self.assertIn("studio.blocks()", guide)
             self.assertIn("studio.stream()", guide)
+            self.assertIn("vst:cuba-congas", guide)
+            with patch.object(
+                server.app.state.worker, "render", return_value=(b"RIFF1234WAVEdata", {})
+            ) as render:
+                self.assertEqual(api.audition("cuba-congas", 62), b"RIFF1234WAVEdata")
+                self.assertEqual(render.call_args.args[1].instrument_id, "cuba-congas")
             self.assertEqual(api.projects(), [])
             with self.assertRaises(StudioError) as used:
                 connect(self.link)

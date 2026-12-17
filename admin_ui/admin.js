@@ -737,6 +737,7 @@ async function request(endpoint, options) {
     method: options ? "POST" : "GET", headers, body: JSON.stringify(options), redirect: "error",
   });
   if (response.status === 401) sessionStorage.removeItem("admin");
+  if (response.ok && response.headers.get("Content-Type") === "audio/wav") return response.arrayBuffer();
   if (!response.headers.get("Content-Type")?.includes("application/json"))
     throw new Error("Dashboard unavailable. Check the local admin process.");
   const data = await response.json();

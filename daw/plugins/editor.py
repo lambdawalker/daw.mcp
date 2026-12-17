@@ -8,11 +8,13 @@ import threading
 from multiprocessing.connection import Connection
 
 from daw.plugins.inventory import Plugin, clean_metadata, native_metadata
+from daw.plugins.window import prepare_desktop, show_editor
 
 
 def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> None:
     """Called on the main thread of a dedicated child, including on Windows."""
     os.environ.pop("DAW_API_TOKEN", None)
+    prepare_desktop()
     from pedalboard import VST3Plugin
 
     from daw.plugins.instruments import inspect_parameters, module_path
@@ -36,7 +38,7 @@ def _show(pipe: Connection, plugin: Plugin, stamp: str, member: str | None) -> N
 
         # Pedalboard runs the native message loop here until the window closes.
         try:
-            instance.show_editor()
+            show_editor(instance, (member or plugin.name) + " · daw.mcp")
         except RuntimeError as exc:
             if "no available editor" not in str(exc).lower():
                 raise

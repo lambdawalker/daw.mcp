@@ -128,7 +128,17 @@ The **Description** column previews each plugin. Select a row to read the full t
 
 Choose **Open VST** in **Plugin details** or the row's context menu. Review the path and confirm **Open editor** only for a trusted installation. The window opens on the host desktop in a separate process. This works for effects and instruments, including plugins outside the whitelist. For a shell with several available plugins, choose a member when prompted and open it. Native windows require an interactive desktop. If the plugin has no editor, the dashboard lists up to 128 readable parameters and their initial values for inspection.
 
-Close the native window to finish. You can keep browsing and checking other plugins while it is open. The dashboard starts a fresh instance for inspection and leaves saved patches, the renderer and the whitelist alone. Use the patch capture workflow to save sounds. Metadata read from a running plugin is kept in the admin session for that installation.
+Close the native window to finish. You can keep browsing and checking other plugins while it is open. The dashboard starts a fresh instance for inspection and leaves saved patches, the renderer and the whitelist alone. Use **Saved instruments** to save sounds. Metadata read from a running plugin is kept in the admin session for that installation.
+
+### Configured VST instruments
+
+1. Enable the VST in **Plugin library**. Open **Saved instruments → New instrument**, select the enabled plugin and enter a unique alias such as `cuba-congas`. Start with a lowercase letter and use up to 48 lowercase letters, digits, hyphens or underscores.
+2. Click **Open VST editor**. On the host desktop, choose the sound, for example **Kontakt 7 → Cuba → Conga Set**. Wait for the samples to finish loading, then close the native window. The DAW captures a private draft. On Windows the editor process uses per-monitor DPI awareness and gives borderless editors a movable title bar.
+3. Click a note or enter a MIDI number and velocity and choose **Play**. This restores the draft in another instance so you can check the sound before saving. Use the octave buttons to explore notes 0–127. Optionally name a note and choose **Map note**. To change a label, select it and choose **Update note**. The × removes the mapping. Mappings describe the instrument's pitches and leave the MIDI unchanged.
+4. Choose **Save instrument**. The description, alias and note labels are visible to authenticated agents. Keep private information out of these fields. Choose the sound in Studio's **Sound** selector or use `vst:cuba-congas` in the project API. Each track gets its own VST instance. Track parameter changes stay with the track.
+5. Select a saved sound to audition it, change its description or mapping, reopen its native state, rename it or delete it. **Discard draft** leaves the saved sound intact. Changing the saved patch affects projects referencing that alias on their next load. Renaming or deleting leaves those projects unchanged, so reassign their tracks. Disabling the base VST also withdraws all its configured sounds until it is enabled again.
+
+The dashboard keeps one editor draft at a time. Back up `instruments.yaml` and `patches/configured/` together. The YAML records the source alias, descriptive metadata and a SHA-256 digest. The private `.vststate` file holds the complete binary state returned by the plugin (up to 128 MiB). The DAW checks the digest when opening it. Keep the same compatible VST, sample libraries and licenses installed. External sample files are not copied. The source's exposed control policy and effects still apply. Existing manual `preset`, `state` and CLI capture workflows continue to work.
 
 #### Instrument checks
 
@@ -286,8 +296,10 @@ print(json.loads(response.headers["X-Audio-Metrics"]))
 - `GET /health`, `GET /limits`, `GET /catalog`, `GET /instruments`, `POST /instruments/load` and `POST /render` require `Authorization: Bearer <token>`. Both session and operator tokens work. Only the operator token can call `POST /ai/invite`, which returns a relative `link` and `expires_in` in seconds. The admin dashboard has its own separate credential.
 - `GET /limits` reports the current maximum duration, default and maximum tails, processing timeout, MIDI size, event and part limits, sample rate, bit depth and whether JSON saves are enabled. The AI can check these values before rendering. Only the private dashboard can edit settings.
 - `GET /catalog?status=disabled&kind=instrument&q=strings` searches installed instruments that could be enabled. Omit the filters for the full library. The optional `q` matches words in names, developers, categories and descriptions. Filter `kind` by `instrument`, `effect`, `utility`, `host` or `unknown`, and `status` by `enabled`, `disabled`, `checking`, `failed` or `missing`.
-- Catalog pages include `scope`, `total`, `plugins` and `next_offset`. Use `limit` (default 50, maximum 100) and pass `next_offset` as `offset` until it is null. Entries include plugin metadata, `kind_source`, presence and enablement. Only enabled rows include a usable alias. Paths, presets, inactive aliases and dashboard action IDs stay on the host.
+- Catalog pages include `scope`, `total`, `plugins` and `next_offset`. Use `limit` (default 50, maximum 100) and pass `next_offset` as `offset` until it is null. Entries include plugin metadata, `kind_source`, presence and enablement. Only enabled rows include a usable alias. Paths, raw state, inactive aliases and dashboard action IDs stay on the host.
 - `GET /health` distinguishes `available_instruments` from `loaded_instruments`. A healthy idle server can report empty `loaded_instruments`. `GET /instruments` returns each alias with `status`, `loaded` and `parameters`. Both reads leave idle instruments unloaded.
+- Configured sounds also have `configured: true`, `source`, `description` and `articulations` on `GET /instruments`, `GET /studio/instruments` and their catalog entries. See [the agent guide](docs/agent-audio.md#configured-instruments) for a working example.
+- Authenticated `POST /instruments/audition` accepts `{"alias":"cuba-congas","note":62,"velocity":96,"channel":0,"duration_ms":400}` and returns stereo WAV with `X-Audio-Metrics`. Use any enabled alias and a MIDI note (0–127). Other fields are optional, with the defaults shown. Velocity is 1–127, channel is 0–15 and note duration is 30–3000 ms. Normal renderer limits and the default release tail apply.
 - To inspect parameters before rendering, send `POST /instruments/load` with JSON `{"aliases":["piano"]}`. It returns the requested entries with their parameter maps. Check units, bounds, steps and enum choices before sending overrides. Use this only when needed. A regular render loads its instruments automatically.
 - `POST /render` accepts the multipart fields above or one JSON object with `midi_base64` alongside the same options. Send exactly one routing mode. Unknown fields, duplicate JSON keys, file destinations and unknown aliases are rejected. Uploaded filenames are ignored.
 
@@ -336,7 +348,7 @@ Run the optional browser tests against a synthetic plugin catalog with the follo
 
 ```powershell
 uv run --locked --with playwright==1.62.0 playwright install chromium --only-shell
-uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection tests.browser_studio -v
+uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection tests.browser_studio tests.browser_presets -v
 ```
 
 Run `node --test tests/plugin_catalog.test.js` to check the offline descriptions, icon data and fallback behavior. The dashboard itself does not require Node.

@@ -15,7 +15,7 @@
       $("#" + tab.getAttribute("aria-controls")).hidden = !active;
       tab.setAttribute("aria-pressed", active);
     }
-    document.title = { toServer: "Render server", toStudio: "Studio", toLibrary: "Plugin library", toSettings: "Render settings" }[id] + " · daw.mcp";
+    document.title = { toServer: "Render server", toStudio: "Studio", toLibrary: "Plugin library", toPresets: "Saved instruments", toSettings: "Render settings" }[id] + " · daw.mcp";
     document.dispatchEvent(new CustomEvent("host-view", { detail: id }));
     if (id === "toSettings") renderSettings.open(limits);
   }
@@ -119,7 +119,7 @@
     $("#requests").replaceChildren(...activity.map(item => {
       const row = node("li");
       const code = node("span", item.status, item.status < 400 ? "ok" : "bad");
-      const post = ["/session", "/render", "/instruments/load", "/studio/edit",
+      const post = ["/session", "/render", "/instruments/load", "/instruments/audition", "/studio/edit",
         "/studio/render", "/studio/stream", "/studio/analyze"];
       const method = item.operation === "/studio/listen" ? "WS" : post.includes(item.operation) ? "POST" : "GET";
       row.append(node("time", item.time), node("code", method + " " + item.operation), code,

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from daw.schema import MAX_INSTRUMENTS, Alias, Fraction, GainDb, Parameters, ParamName, StrictModel
 
@@ -34,6 +34,7 @@ Effect = Annotated[Reverb | Compressor | Gain, Field(discriminator="type")]
 
 
 class Instrument(StrictModel):
+    _configured: "Preset | None" = PrivateAttr(default=None)
     vst3: str
     plugin_name: str | None = None  # Select an instrument in a multi-plugin bundle.
     preset: str | None = None
@@ -62,12 +63,59 @@ class Instrument(StrictModel):
         return self
 
 
+class Articulation(StrictModel):
+    note: int = Field(ge=0, le=127)
+    name: str = Field(min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def label(cls, value):
+        if not value.strip() or not value.isprintable():
+            raise ValueError("Give the articulation a name")
+        return value.strip()
+
+
+class Sound(StrictModel):
+    source: Alias
+    description: str = Field(default="", max_length=320)
+    articulations: list[Articulation] = Field(default_factory=list, max_length=128)
+
+    @model_validator(mode="after")
+    def distinct_notes(self) -> Self:
+        if len({item.note for item in self.articulations}) != len(self.articulations):
+            raise ValueError("Map each note only once")
+        return self
+
+
+class Preset(Sound):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def public(self):
+        return {"configured": True, **self.model_dump(exclude={"digest"})}
+
+    def path(self, library: Path) -> Path:
+        return library.parent / "patches" / "configured" / (self.digest + ".vststate")
+
+    def resolve(self, base: Instrument, library: Path) -> Instrument:
+        # The captured state already contains any source preset and defaults.
+        spec = base.model_copy(
+            update={"state": str(self.path(library)), "preset": None, "defaults": {}}
+        )
+        spec._configured = self
+        return spec
+
+
 class InstrumentLibrary(StrictModel):
     instruments: dict[Alias, Instrument] = Field(max_length=MAX_INSTRUMENTS)
     disabled_instruments: dict[Alias, Instrument] = Field(default_factory=dict)
+    configured_instruments: dict[Alias, Preset] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def distinct_aliases(self) -> Self:
         if self.instruments.keys() & self.disabled_instruments.keys():
             raise ValueError("An alias cannot be both enabled and disabled")
+        if self.configured_instruments.keys() & (
+            self.instruments.keys() | self.disabled_instruments.keys()
+        ):
+            raise ValueError("A configured sound needs its own unique alias")
         return self

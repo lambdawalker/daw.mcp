@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from daw.plugins.models import Instrument
-from daw.render.engine import AudioEngine
+from daw.render.engine import AudioEngine, Slot
 from daw.render.midi import InvalidRender
 from daw.render.pool import RenderPool
 from daw.render.requests import RenderOptions
@@ -29,8 +29,12 @@ class TestWorker:
     def close(self):
         self.alive = False
 
-    def synthesize(self, alias, messages, values, frames, deadline):
-        slot = self.engine.slots[alias]
+    def synthesize(self, alias, messages, values, frames, deadline, *, fresh=False):
+        slot = (
+            Slot.load(self.settings.instruments[alias], self.settings.sample_rate)
+            if fresh
+            else self.engine.slots[alias]
+        )
         slot.reset()
         return slot.synthesize(messages, values, frames, self.settings.sample_rate)
 

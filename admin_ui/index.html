@@ -10,6 +10,7 @@
   <script src="/plugin_filters.js" defer></script>
   <script src="/admin.js" defer></script>
   <script src="/settings.js" defer></script>
+  <script src="/presets.js" defer></script>
   <link rel="stylesheet" href="/studio-ui/studio.css">
   <script src="/server.js" defer></script>
   <script type="module" src="/studio-ui/studio.js"></script>
@@ -43,6 +44,7 @@
         <button id="toServer" aria-controls="serverView" aria-pressed="true"><i id="hostLight"></i>Server</button>
         <button id="toStudio" aria-controls="studioView" aria-pressed="false">Studio</button>
         <button id="toLibrary" aria-controls="libraryView" aria-pressed="false">Plugin library</button>
+        <button id="toPresets" aria-controls="presetsView" aria-pressed="false">Saved instruments</button>
         <button id="toSettings" aria-controls="settingsView" aria-pressed="false">Settings</button>
       </nav>
       <span id="audio"></span>
@@ -50,6 +52,62 @@
     </div>
   </header>
   <main id="studioView" hidden aria-label="Studio"></main>
+  <main id="presetsView" class="wrap" hidden aria-label="Configured instruments">
+    <div class="title">
+      <div><h1>Configured instruments</h1>
+        <p>Save a VST sound once and use it on any Studio track.</p>
+      </div>
+      <div class="actions">
+        <button id="soundReload" title="Reload library" aria-label="Reload library"><svg><use href="#refresh"/></svg></button>
+        <button id="soundNew" class="primary"><svg><use href="#plus"/></svg>New instrument</button>
+      </div>
+    </div>
+    <div class="sound-layout">
+      <section class="panel sound-library">
+        <div class="line"><h2>Saved sounds</h2><span id="soundCount"></span></div>
+        <input id="soundSearch" type="search" placeholder="Find a sound or plugin" aria-label="Search saved sounds">
+        <div id="soundList"></div>
+      </section>
+      <section class="panel sound-editor">
+        <div class="line"><h2 id="soundHeading">New instrument</h2><code id="soundRoute"></code></div>
+        <div class="sound-fields">
+          <label>Enabled VST<select id="soundSource"></select></label>
+          <label>Unique alias<input id="soundAlias" placeholder="cuba-congas" maxlength="48" autocomplete="off" spellcheck="false" required pattern="[a-z][a-z0-9_\-]{0,47}" title="Use lowercase letters, digits, hyphens and underscores. Start with a letter."></label>
+        </div>
+        <label>Description for agents<input id="soundDescription" maxlength="320" placeholder="Cuba · Conga Set, hand percussion"></label>
+        <div class="sound-capture">
+          <button id="soundOpen"><svg><use href="#launch"/></svg>Open VST editor</button>
+          <p id="soundStatus" role="status"></p>
+          <button id="soundDiscard" hidden>Discard draft</button>
+        </div>
+        <div class="sound-audition">
+          <div class="line"><h2>Audition &amp; articulations</h2>
+            <div class="actions">
+              <button id="soundLower" aria-label="Previous octave">−</button>
+              <span id="soundRange"></span>
+              <button id="soundHigher" aria-label="Next octave">+</button>
+            </div>
+          </div>
+          <div id="soundKeys" aria-label="MIDI notes"></div>
+          <div class="sound-note">
+            <label>Note<input type="number" id="soundNote" min="0" max="127" value="60" required></label>
+            <label>Velocity<input type="number" id="soundVelocity" min="1" max="127" value="96" required></label>
+            <button id="soundPlay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4l13 8-13 8z"/></svg>Play</button>
+            <label>Articulation name<input id="soundLabel" maxlength="64" placeholder="Open tone"></label>
+            <button id="soundMap">Map note</button>
+          </div>
+          <div id="soundMappings"></div>
+          <p id="soundTip">Optional labels tell agents which MIDI pitches to use. Click a mapped note to hear or rename it.</p>
+        </div>
+        <p id="soundMessage" role="status"></p>
+        <div class="line sound-actions">
+          <button id="soundDelete" class="danger" hidden>Delete</button>
+          <div class="actions"><button id="soundReset">Reset</button>
+          <button id="soundSave" class="primary"><svg><use href="#check"/></svg>Save instrument</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
   <main id="serverView" class="wrap" hidden>
     <div class="title">
       <div>

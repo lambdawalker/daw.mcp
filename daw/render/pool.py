@@ -27,7 +27,13 @@ class RenderPool:
     @staticmethod
     def _idle(settings: Settings) -> dict:
         return {
-            a: {"status": "idle", "loaded": False, "parameters": {}} for a in settings.instruments
+            a: {
+                "status": "idle",
+                "loaded": False,
+                "parameters": {},
+                **(spec._configured.public() if spec._configured else {}),
+            }
+            for a, spec in settings.instruments.items()
         }
 
     @property
@@ -37,6 +43,7 @@ class RenderPool:
 
     def _publish(self, alias, status, error="", metadata=None):
         self._entries[alias] = {
+            **self._entries[alias],
             "status": status,
             "loaded": status == "ready",
             "parameters": metadata["parameters"] if metadata else {},
@@ -200,12 +207,21 @@ class RenderPool:
                 validate_values(
                     {n: Parameter(**v) for n, v in parameters.items()}, part.track.parameters
                 )
-            return mix(song, plan, self.settings, self._synthesize, read_audio, deadline)
+            used = set()
 
-    def _synthesize(self, alias, messages, parameters, frames, deadline):
+            def track_audio(alias, messages, parameters, frames, deadline):
+                # The first track has the warm slot. A second track using the
+                # same sampler must never inherit its voices or controller history.
+                fresh = alias in used and self.settings.instruments[alias]._configured is not None
+                used.add(alias)
+                return self._synthesize(alias, messages, parameters, frames, deadline, fresh=fresh)
+
+            return mix(song, plan, self.settings, track_audio, read_audio, deadline)
+
+    def _synthesize(self, alias, messages, parameters, frames, deadline, *, fresh=False):
         worker = self._owners[alias]
         try:
-            return worker.synthesize(alias, messages, parameters, frames, deadline)
+            return worker.synthesize(alias, messages, parameters, frames, deadline, fresh=fresh)
         except (TimeoutError, WorkerUnavailable):
             for name, owner in self._owners.items():
                 if owner is worker:

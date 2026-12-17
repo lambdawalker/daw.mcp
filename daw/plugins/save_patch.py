@@ -7,6 +7,7 @@ from pathlib import Path
 
 from daw.config.files import read_library
 from daw.plugins.instruments import open_instrument
+from daw.plugins.window import prepare_desktop, show_editor
 
 
 def capture_patch(instrument_id: str, overwrite: bool = False) -> Path:
@@ -17,8 +18,9 @@ def capture_patch(instrument_id: str, overwrite: bool = False) -> Path:
     if target.exists() and not overwrite:
         raise FileExistsError("Patch exists. Use --overwrite to edit and replace it.")
 
+    prepare_desktop()
     plugin = open_instrument(spec, capture=True)
-    plugin.show_editor()
+    show_editor(plugin, instrument_id + " · daw.mcp")
     state = bytes(plugin.raw_state)
     if not state:
         raise ValueError("The plugin returned empty state")
