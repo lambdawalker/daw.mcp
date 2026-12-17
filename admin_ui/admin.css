@@ -514,9 +514,23 @@ li + li { margin-top: 8px; }
 .sound-fields { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
 .sound-capture { display: flex; gap: 14px; align-items: center; padding: 14px; background: #131619; border: 1px solid var(--line); border-radius: 8px; }
 .sound-capture button { flex: none; }
+.sound-progress { flex: 1 1 245px; min-width: 0; }
+.sound-stage { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+#soundTimer { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#soundSteps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; color: var(--muted); margin: 10px 0 0; font-size: 11px; }
+#soundSteps li { margin: 0; }
+#soundSteps li::before { display: block; content: ""; height: 4px; margin-bottom: 4px; background: #353c43; border-radius: 4px; }
+#soundSteps li.done { color: var(--accent); }
+#soundSteps li.done::before { background: currentColor; }
+#soundSteps li[aria-current] { color: var(--warning); }
+#soundSteps li[aria-current]::before { background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  #soundSteps li[aria-current]::before { animation: sound-wait 1.2s ease-in-out infinite alternate; }
+  @keyframes sound-wait { to { opacity: .36; } }
+}
 #soundStatus { flex: 1; }
 #soundStatus[data-state=ready] { color: var(--accent); }
-#soundStatus:is([data-state=opening],[data-state=open]) { color: var(--warning); }
+#soundStatus:is([data-state=opening],[data-state=open],[data-state=capturing]) { color: var(--warning); }
 .sound-audition { border-block: 1px solid var(--line); display: grid; gap: 12px; padding: 13px 0; }
 .sound-audition .actions button { width: 30px; height: 28px; }
 #soundKeys { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; }
@@ -553,6 +567,7 @@ li + li { margin-top: 8px; }
   .brand .host-tabs { gap: 10px; }
   .brand .host-tabs button { font-size: 12px; }
   #presetsView .title, .sound-capture { align-items: stretch; flex-direction: column; }
+  .sound-progress { flex: none; }
   .sound-fields { grid-template-columns: 1fr; }
   .sound-editor, .sound-library { padding: 14px; }
   .sound-actions, .sound-audition > .line { flex-wrap: wrap; }

@@ -28,6 +28,9 @@ def serve_instruments(pipe):
     """Run every native call on this process's main thread, including teardown."""
     os.environ.pop("DAW_API_TOKEN", None)
     voices = {}
+    # Live owners receive one private startup pipe and a dedicated audio
+    # connection. Strict preview owners keep using a single shared connection.
+    pipe, audio = pipe if isinstance(pipe, tuple) else (pipe, None)
     with pipe, suppress(EOFError, BrokenPipeError, ConnectionError):
         try:
             while True:
@@ -38,8 +41,13 @@ def serve_instruments(pipe):
                     voices[key].configure(values)
                     schema = json.dumps(voices[key].parameters, allow_nan=False).encode()
                     pipe.send_bytes(schema if len(schema) <= MAX_SCHEMA else b"{}")
+                    if audio is not None:
+                        pipe.close()
+                        pipe = audio
                 elif action == "drop":
                     del voices[data]
+                    if audio is not None:
+                        return
                 elif action == "configure":
                     key, values = data
                     voices[key].configure(values)
@@ -82,13 +90,23 @@ class RemoteInstrument:
         self.pipe.send(("drop", self.key))
 
 
-def load_instruments(ports, tracks, settings, frames, on_load):
+def open_remote(pipe, track, settings, frames):
+    spec = settings.instruments[track.alias]
+    pipe.send(("load", (track.id, spec, settings.sample_rate, frames, track.parameters)))
+
+
+def read_schema(pipe):
+    schema = json.loads(pipe.recv_bytes(MAX_SCHEMA))
+    if not isinstance(schema, dict):
+        raise ValueError("Invalid instrument controls")
+    return schema
+
+
+def load_instruments(ports, tracks, settings, frames):
     """Refill the first available owner without waiting for slower instruments."""
     if not ports or len(tracks) < 2:
         # A single open has no work to overlap. Keep that instrument local.
         for track in tracks:
-            if on_load:
-                on_load(track, None)
             yield track, Instrument(settings.instruments[track.alias], settings.sample_rate, frames)
         return
 
@@ -98,13 +116,8 @@ def load_instruments(ports, tracks, settings, frames, on_load):
     def dispatch(pipe):
         if track := next(waiting, None):
             pending[pipe] = track
-            if on_load:
-                on_load(track, None)
-            spec = settings.instruments[track.alias]
             try:
-                pipe.send(
-                    ("load", (track.id, spec, settings.sample_rate, frames, track.parameters))
-                )
+                open_remote(pipe, track, settings, frames)
             except (EOFError, OSError):
                 raise LoadFailure(track) from None
 
@@ -114,13 +127,10 @@ def load_instruments(ports, tracks, settings, frames, on_load):
         for pipe in wait(pending):
             track = pending.pop(pipe)
             try:
-                data = pipe.recv_bytes(MAX_SCHEMA)
-                schema = json.loads(data)
-                if not isinstance(schema, dict):
-                    raise ValueError
+                source = RemoteInstrument(pipe, track, read_schema(pipe))
             except (EOFError, OSError, ValueError):
                 raise LoadFailure(track) from None
-            yield track, RemoteInstrument(pipe, track, schema)
+            yield track, source
             dispatch(pipe)
 
 

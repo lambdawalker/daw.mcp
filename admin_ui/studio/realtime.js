@@ -1,7 +1,7 @@
 // Transport and control data stay on the private listener. Audio synthesis is on the host.
 import { $, s, api, dialog, emit, esc, error, notice, on, poll, status, track } from "./model.js";
 
-let session, failed, enabled=true;
+let session, enabled=true;
 const buffers=[64,128,256,512,1024];
 const bufferSize=()=>buffers.find(n=>String(n)===localStorage.getItem("studio-frames"))??256;
 export const active = () => !!session;
@@ -10,7 +10,6 @@ export const performanceReport = () => session?.counters;
 export function instrumentState(t) {
   const alias=t.instrument.slice(4);
   if (!Object.hasOwn(s.instruments,alias)) return "missing";
-  if (failed?.track===t.id && failed.alias===alias) return "failed";
   if (!session) return "idle";
   const info=session.tracks.get(t.id);
   return info?.alias===alias ? info.state : "queued";
@@ -43,18 +42,20 @@ function showState() {
   emit("instruments");
 }
 
-const loadingTracks=rt=>[...rt.tracks.values()].filter(t=>t.state==="loading");
+export function playbackStatus() {
+  if (!session || s.recording) return;
+  const tracks=[...session.tracks.values()];
+  const loading=tracks.filter(t=>t.state==="loading");
+  const unavailable=tracks.filter(t=>t.state==="failed"||t.state==="missing").length;
+  const label=loading.length>1 ? "Loading "+loading.length+" instruments"
+    : loading.length ? "Loading · "+loading[0].alias : "";
+  const text=s.playing ? "Live preview · Playing" : label||unavailable ? "" : "Live preview · Ready";
+  status([text,label,unavailable?unavailable+" unavailable":""].filter(Boolean).join(" · "));
+}
 
-export function disconnect(message="", limits=null, problem=null) {
+export function disconnect(message="", limits=null) {
   const rt = session;
   if (!rt) return;
-  const loading=loadingTracks(rt);
-  const culprit=problem?.track ? loading.find(t=>t.track===problem.track && t.alias===problem.alias)
-    : loading.length===1 ? loading[0] : null;
-  if (message && culprit) {
-    failed=culprit;
-    message="Could not load "+failed.alias+". "+message+" Click Live preview to retry.";
-  }
   session = null;
   rt.events.abort();
   if (rt.worklet) rt.worklet.disconnect();
@@ -127,7 +128,7 @@ function connected(rt, data) {
   }
   rt.ready = true;
   showState();
-  status("Live preview · Ready");
+  playbackStatus();
   send("loop", {enabled:s.loop});
   send("seek", {beat:s.beat});
   send("click", {enabled:$("stClick").getAttribute("aria-pressed")==="true"});
@@ -139,7 +140,10 @@ function report(rt, data) {
   if (rt.counters?.revision!==data.revision && data.revision===s.doc.revision) {
     // Retire instances removed by an edit only once the worker applied it.
     for (const [id,info] of rt.tracks) {
-      if (!s.doc.song.tracks.some(t=>t.id===id && t.instrument==="vst:"+info.alias)) rt.tracks.delete(id);
+      if (!s.doc.song.tracks.some(t=>t.id===id && t.instrument==="vst:"+info.alias)) {
+        rt.tracks.delete(id);
+        playbackStatus();
+      }
     }
   }
   const drops = data.underruns;
@@ -167,12 +171,12 @@ function streamProject(rt) {
       else if (event.type==="status") report(rt,event);
       else if (event.type==="instrument") {
         rt.tracks.set(event.track,event);
-        const loading=loadingTracks(rt);
-        if (loading.length>1) status("Loading "+loading.length+" instruments");
-        else if (loading.length) status("Loading · "+loading[0].alias);
-        else if (rt.ready) status(s.playing?"Live preview · Playing":"Live preview · Ready");
-        else status("Preparing live preview…");
+        if (event.state==="failed") {
+          notice("Could not load "+event.alias+". This track is silent. Check the plugin and its license, then reconnect Live preview.",true);
+        }
+        playbackStatus();
         emit("instruments");
+        if (track()?.id===event.track && event.state==="failed") emit("controls");
       } else if (event.type==="controls") {
         s.liveInstruments[event.alias]={loaded:true,parameters:event.parameters};
         if(track()?.instrument==="vst:"+event.alias) emit("controls");
@@ -184,7 +188,7 @@ function streamProject(rt) {
           rt.stream=null;
           if (s.doc.revision!==rt.revision) streamProject(rt);
           else poll();
-        } else disconnect(event.detail,event.limits,event);
+        } else disconnect(event.detail,event.limits);
       }
     } catch(e) { disconnect(e.message); }
   };
@@ -197,7 +201,6 @@ function streamProject(rt) {
 }
 
 async function connect(options, callbacks, refresh) {
-  failed=null;
   s.liveInstruments=Object.create(null);
   const rt=session={...callbacks,options,events:new AbortController(),tracks:new Map()};
   showState();
@@ -238,7 +241,6 @@ export function bindRealtime(callbacks) {
   on("document",({changed})=>{
     if (changed) {
       enabled=true;
-      failed=null;
       start();
     } else if (session && session.stream===null && s.doc.revision!==session.revision) {
       streamProject(session);

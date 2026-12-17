@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -104,6 +105,15 @@ def inspect_parameters(plugin: VST3Plugin) -> dict[str, Parameter]:
     return result
 
 
+def exposed_parameters(spec: Instrument, plugin: VST3Plugin) -> dict[str, Parameter]:
+    schema = inspect_parameters(plugin) if spec.expose != [] else {}
+    if spec.expose is not None:
+        if set(spec.expose) - schema.keys():
+            raise ValueError("Configured parameter is unavailable")
+        schema = {key: schema[key] for key in spec.expose}
+    return schema
+
+
 def validate_values(schema: dict[str, Parameter], values: Parameters) -> None:
     for name, value in values.items():
         if name not in schema or not schema[name].accepts(value):
@@ -132,13 +142,21 @@ def module_path(path: Path) -> Path:
     return path
 
 
-def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
+def open_instrument(
+    spec: Instrument, *, capture: bool = False, progress: Callable[[str], None] | None = None
+) -> VST3Plugin:
+    if progress:
+        progress("plugin")
     plugin = VST3Plugin(str(module_path(Path(spec.vst3))), plugin_name=spec.plugin_name)
     if not plugin.is_instrument:
         raise ValueError("Configured VST3 is not an instrument")
     if spec.preset:
+        if progress:
+            progress("preset")
         plugin.load_preset(spec.preset)
     if spec.state and (not capture or Path(spec.state).exists()):
+        if progress:
+            progress("reading")
         path = Path(spec.state)
         if spec._configured and path.resolve() != path.absolute():
             raise ValueError("Invalid configured state location")
@@ -147,8 +165,12 @@ def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
             raise ValueError("Saved plugin state is damaged")
         if not state:
             raise ValueError("Empty plugin state")
+        if progress:
+            progress("restoring")
         plugin.raw_state = state
     if spec.defaults:
+        if progress:
+            progress("defaults")
         validate_values(inspect_parameters(plugin), spec.defaults)
         apply_values(plugin, spec.defaults)
     return plugin

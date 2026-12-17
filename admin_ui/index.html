@@ -78,7 +78,15 @@
         <label>Description for agents<input id="soundDescription" maxlength="320" placeholder="Cuba · Conga Set, hand percussion"></label>
         <div class="sound-capture">
           <button id="soundOpen"><svg><use href="#launch"/></svg><span>Open VST editor</span></button>
-          <p id="soundStatus" role="status"></p>
+          <div class="sound-progress">
+            <div class="sound-stage">
+              <p id="soundStatus" role="status"></p>
+              <span id="soundTimer" hidden></span>
+            </div>
+            <ol id="soundSteps" aria-label="Editor startup" hidden>
+              <li>Host</li><li>Plugin</li><li>Sound</li><li>Editor</li>
+            </ol>
+          </div>
           <button id="soundDiscard" hidden>Discard draft</button>
         </div>
         <div class="sound-audition">
