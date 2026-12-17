@@ -24,18 +24,20 @@ Sharing gives **all invited sessions on this host** read, edit and render access
 | Import | Drop a MIDI or audio file onto the arrangement or choose **Import**. Material starts at the playhead. The browser converts supported compressed formats to PCM WAV. |
 | Record | Choose the red **Record** button for microphone, computer keyboard or Web MIDI input. Select a compatible track first or record onto a new track. Use headphones for overdubs and **Stop** to save. Browser and device permissions apply. |
 | Arrange | Drag clips to move them, drag their right edges to resize, or use **S** to split at the playhead. **Ctrl+D** duplicates a clip. **Delete** removes the selection. Place markers, choose snap spacing and set loop boundaries in beats. |
-| Write MIDI | Select a clip and click in the piano roll to draw. Drag notes or their ends to move or resize. Right-click to erase. Adjust velocity, transpose or quantize. Choose a built-in sound or enabled VST in the inspector. **Load controls** retrieves exposed plugin parameters. |
+| Write MIDI | Select a clip and click in the piano roll to draw. Drag notes or their ends to move or resize. Right-click to erase. Adjust velocity, transpose or quantize. Choose a built-in sound or enabled VST in the inspector. Live preview retrieves exposed VST parameters automatically. With preview off, choose **Load controls**. |
 | Mix | Set volume, pan, mute, solo and master level in **Mixer**. The inspector adds three-band EQ, compression, delay, reverb and volume automation. Audio clips have gain, source offset and fades. |
 | Compare | **Space** plays or pauses. **History** identifies changes by host or AI. **Ctrl+Z** undoes the most recent change and **Ctrl+Shift+Z** redoes it. Use Command on macOS. |
 | Export | Choose a full WAV mix, a loop range, an isolated WAV stem from the selected track, or a type 1 MIDI file. A stem ignores mute and solo. Loop exports omit the tail. |
 
 ### Real-time playback
 
-1. Open a project and choose **Real time** beside the master meter. Choose a stereo output and start at **256 frames**. Select your audio interface for direct host output. **Browser · Web Audio** also works without a host audio device. It queues up to 48 ms of audio at 48 kHz with 256-frame blocks. Hover over the status bar counters for your current output timing.
-2. Optionally enable **Listen to connected MIDI keyboards** and grant Chrome permission. Choose **Connect**. The Python worker loads an independent instance for each VST3 track in this project. Large sample libraries can take time to load.
+**Live preview** starts when Studio opens a project. Playback stays stopped. The Python worker loads a separate instance for each VST3 track, including muted tracks. The rest of the library stays idle. Track headers and mixer strips show a clock while queued, an amber spinner while loading, and a green check when the instrument is ready. Hover over a warning to see which sound needs attention.
+
+1. Press **Play** at any time. If instruments are still loading, playback starts when the session is ready. **Stop** cancels a pending play request.
+2. Browser audio is the default. To select an audio interface, change the buffer size or enable keyboard input, use the sliders beside **Live preview**, then choose **Connect**. Start at **256 frames**. Browser output queues up to 48 ms of audio at 48 kHz with 256-frame blocks. Hover over the status bar counters for current timing.
 3. Select a MIDI track, then play your keyboard or click the piano roll. With computer keys enabled, use **A W S E D F T G Y H U J K O L P** for C4 through E5. This takes over the **S** shortcut while connected. The split button still works. Choose **Record** to save a take.
-4. Press **Play** to start at the playhead. Move the mixer faders, adjust exposed VST parameters or edit the arrangement during playback. Shared agent edits also take effect as they arrive. To have the agent start and stop playback, enable **AI playback** separately.
-5. **Panic** stops playback and releases held notes. Click **Real time** again to disconnect and release the device and instruments. Switching projects, leaving Studio or changing the host configuration also ends the session.
+4. Move the mixer faders, adjust exposed VST parameters or edit the arrangement during playback. Shared agent edits also take effect as they arrive. To have the agent start and stop playback, enable **AI playback** separately.
+5. **Panic** stops playback and releases held notes. Click **Live preview** to disconnect or retry. Leaving Studio releases the instruments. Returning reconnects through browser audio unless you turned preview off for this project. Opening another project starts a new preview.
 
 The status bar reports buffer size, processing load, late blocks and output dropouts. **Late** counts blocks whose audio processing took longer than the audio they contain. **Dropouts** counts audio output underruns. Try 512 or 1024 frames if you hear gaps. If playback is stable, 128 or 64 can improve responsiveness. At 48 kHz, 256 frames span 5.33 ms. Actual key-to-speaker latency also includes input, driver, queue and plugin delays. Recording uses the browser's clock and has no automatic hardware latency compensation.
 
@@ -43,7 +45,7 @@ Only one local Studio tab can run the real-time engine at a time. It follows the
 
 Adding a new instrument, importing a large source or rebuilding effect chains can briefly interrupt audio. A crashed or stalled live plugin ends the live session. The dashboard, saved project and offline renderer run separately. Reconnect after addressing the issue.
 
-With **Real time** off, **Play** renders the arrangement before playback. **Live mix** prepares separate channels for browser faders, pan, mute and solo. WAV exports always use the offline host master, including when real-time playback is active. Real-time playback can run past the WAV duration limit.
+With **Live preview** off, **Play** renders the arrangement before playback. **Live mix** prepares separate channels for browser faders, pan, mute and solo. WAV exports always use the offline host master, including when real-time playback is active. Real-time playback can run past the WAV duration limit.
 
 Each project uses one tempo and a quarter-note beat starting at zero. MIDI tempo changes are converted to positions that preserve elapsed time at the project tempo. Audio plays at its source speed. To audition a long piece, set a shorter loop or raise **Settings → Maximum duration**. The render limits apply to each bounce, including its tail. Live mix allows 256 MiB of decoded channels at a time.
 
@@ -103,7 +105,7 @@ If a Studio request exceeds the part or event limit, choose **Review limits** on
 
 - **Maximum parts** defaults to 16 and supports up to 64. A Studio WAV counts each included track in the requested range, even if several use the same VST. An isolated stem uses one part.
 - **Maximum events** defaults to 60,000 and supports up to 150,000. Studio counts note-on and note-off separately, plus MIDI messages such as expression, pitch bends and sustain. A shorter WAV range may help.
-- **Real time and agent previews** count all loaded tracks and events. A shorter preview alone does not reduce the load. An agent can request selected tracks for a partial preview.
+- **Live preview and agent previews** count all loaded tracks and events. A shorter preview alone does not reduce the load. An agent can request selected tracks for a partial preview.
 
 The host stores render settings and parallel loads in `config.yaml`. The independent `instruments.yaml` holds enabled and disabled aliases, plugins, patches, parameters and effects. A fresh checkout can start without either file. Each is created on its first change. The launcher splits an existing combined `config.yaml` automatically before startup, preserving the original in `config.yaml.bak`. It stops if the migration would overwrite a conflicting library or backup. Keep these local files private.
 

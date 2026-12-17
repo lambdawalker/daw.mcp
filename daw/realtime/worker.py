@@ -22,25 +22,38 @@ def send(pipe, **data):
     pipe.send_bytes(json.dumps(data, allow_nan=False, separators=(",", ":")).encode())
 
 
-def publish_controls(pipe, engine, published):
+def publish_controls(pipe, channel):
     """Reuse the live instance's exposed controls instead of loading another copy for inspection."""
-    for channel in engine.channels.values():
-        alias = channel.track.alias
-        if alias and alias not in published:
-            parameters = {k: asdict(v) for k, v in channel.source.slot.schema.items()}
-            data = json.dumps(
-                {"type": "controls", "alias": alias, "parameters": parameters}, allow_nan=False
-            ).encode()
-            if len(data) <= 4 * 1024**2:
-                pipe.send_bytes(data)
-            published.add(alias)
+    parameters = {k: asdict(v) for k, v in channel.source.slot.schema.items()}
+    data = json.dumps(
+        {"type": "controls", "alias": channel.track.alias, "parameters": parameters},
+        allow_nan=False,
+    ).encode()
+    if len(data) <= 4 * 1024**2:
+        pipe.send_bytes(data)
 
 
 def stream(pipe, settings, setup, folder, song):
     store = Studio(folder)
     engine = Engine(settings, setup.frames, lambda key: store.audio(True, setup.project, key))
-    engine.update(song)
     revision = setup.revision
+    published = set()
+
+    def progress(track, channel):
+        # Each track owns an instance. Only the parameter schema is shared by alias.
+        send(
+            pipe,
+            type="instrument",
+            revision=revision,
+            track=track.id,
+            alias=track.alias,
+            state="ready" if channel is not None else "loading",
+        )
+        if channel is not None and track.alias not in published:
+            publish_controls(pipe, channel)
+            published.add(track.alias)
+
+    engine.update(song, on_load=progress)
     rate = settings.sample_rate
     budget = setup.frames / rate
     browser = setup.output == "browser"
@@ -60,8 +73,6 @@ def stream(pipe, settings, setup, folder, song):
             window=window if browser else 0,
             latency=None if browser else round(1000 * output.latency, 2),
         )
-        published = set()
-        publish_controls(pipe, engine, published)
         last = monotonic()
         while True:
             if browser and credits == 0:
@@ -75,8 +86,7 @@ def stream(pipe, settings, setup, folder, song):
                     return
                 if isinstance(cmd, tuple):
                     revision, song = cmd
-                    engine.update(song)
-                    publish_controls(pipe, engine, published)
+                    engine.update(song, on_load=progress)
                 elif cmd.action == "consumed":
                     credits = min(window, credits + cmd.blocks)
                 else:

@@ -63,7 +63,8 @@
     <label>to <input type="number" min="0" max="16384" step="any" id="stTo" aria-label="Loop end"> beats</label>
     <span class="st-flex"></span>
     <div class="st-row st-rt-controls">
-      <button id="stRealtime" aria-pressed="false" title="Connect a real-time instrument session or disconnect"><i></i><span id="stRealtimeText">Real time</span></button>
+      <button id="stRealtime" aria-pressed="false" title="Toggle real-time preview of this project"><i></i>Live preview</button>
+      <button id="stAudioSettings" aria-label="Live preview settings" title="Output, buffer and keyboard settings"><svg><use href="#effect"/></svg></button>
       <button id="stPanic" title="Stop playback and release all notes" hidden>Panic</button>
     </div>
     <div class="st-master"><div class="st-row">Master <output id="stPeak">– dB</output></div><canvas id="stMeterBars" width="148" height="14"></canvas></div>
