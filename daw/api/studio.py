@@ -191,6 +191,9 @@ def studio_router(host=None, refresh=None):
     @router.post(base + "/edit")
     async def edit(pid: str, request: Request):
         data = await body(request, Edits)
+        # The local editor can assign a newly saved sound before the next config poll.
+        if local and refresh and any("instrument" in op.values for op in data.operations):
+            await refresh(host)
 
         def transform(song):
             return check_routes(apply(song, data), request.state.renderer.settings, song)

@@ -16,6 +16,17 @@ function badge(t) {
   if (!t.instrument.startsWith("vst:")) return "";
   return `<span class="st-vst" role="img" data-track="${esc(t.id)}"></span>`;
 }
+function editorButton(t, label="") {
+  const alias=t.instrument.slice(4);
+  if(!t.instrument.startsWith("vst:") || !Object.hasOwn(s.instruments,alias)) return "";
+  const title=esc("Edit VST · "+t.name+" · "+alias);
+  return `<button class="st-edit-vst" title="${title}" aria-label="${title}">${icon("s-pen")}${label?"<span>"+esc(label)+"</span>":""}</button>`;
+}
+function editVst(t) {
+  if (s.writing || s.recording || s.arming) return;
+  if (t!==track()) select(t.id,t.clips[0]?.id);
+  emit("edit-vst",{project:s.doc.id,revision:s.doc.revision,track:t.id});
+}
 function updateBadges(box=$("studioView")) {
   if (!s.doc) return;
   const tracks=new Map(s.doc.song.tracks.map(t=>[t.id,t]));
@@ -41,6 +52,8 @@ const ms=t=>["mute","solo"].map(k=>`<button class="st-ms ${k}" data-ms="${k}" ar
 const fader=(value,cls="")=>`<input type="range" class="${cls}" min="-60" max="12" step=".5" aria-label="Volume" value="${value}">`;
 function channel(row,t){
   row.style.setProperty("--color",t.color);
+  const editor=row.querySelector(".st-edit-vst");
+  if(editor)editor.onclick=()=>editVst(t);
   row.querySelectorAll("[data-ms]").forEach(b=>b.onclick=()=>setTrack({[b.dataset.ms]:!t[b.dataset.ms]},t.id));
   row.onclick=e=>{
     if(e.target.closest("button,input"))return;
@@ -64,8 +77,10 @@ function headers(){
     const row=document.createElement("div");
     row.className="st-track"+(t===track()?" current":"");
     row.dataset.id=t.id;
+    const name=voiceName(t.instrument);
+    const sound=editorButton(t,name)||`<small title="${esc(name)}">${esc(name)}</small>`;
     row.innerHTML=`<div class="st-row"><small class="st-index">${String(i+1).padStart(2,"0")}</small><strong>${esc(t.name)}</strong><span class="st-flex"></span>${ms(t)}</div>
-      <div class="st-row">${badge(t)}<small title="${esc(voiceName(t.instrument))}">${esc(voiceName(t.instrument))}</small>${fader(t.gain_db)}</div>`;
+      <div class="st-row">${badge(t)}${sound}${fader(t.gain_db)}</div>`;
     channel(row,t);
     box.append(row);
   });
@@ -81,7 +96,7 @@ function mixer(){
     const strip=document.createElement("div");
     strip.className="st-strip"+(t===track()?" current":"");
     strip.innerHTML=`<strong>${esc(t.name)}</strong>
-      <div class="st-row">${badge(t)}${ms(t)}</div>
+      <div class="st-row">${badge(t)}${editorButton(t)}${ms(t)}</div>
       <input type="range" min="-1" max="1" step=".01" value="${t.pan}" title="Pan" aria-label="Pan">
       <output>${t.gain_db} dB</output>${fader(t.gain_db,"fader")}
       <small>${typeof s.peaks[t.id]==="number" ? s.peaks[t.id].toFixed(1)+" dBFS peak":"No peak yet"}</small>`;
@@ -150,6 +165,11 @@ function inspector(){
     field(ch,"Name",t.name,name=>setTrack({name}),{maxLength:96});
     if(t.instrument!=="audio"){
       field(ch,"Sound",t.instrument,instrument=>setTrack({instrument,parameters:{}}),{options:options(t.instrument)});
+      const editor=editorButton(t,"Edit VST");
+      if(editor){
+        ch.insertAdjacentHTML("beforeend",editor);
+        ch.lastElementChild.onclick=()=>editVst(t);
+      }
       field(ch,"Channel",t.channel+1,n=>setTrack({channel:n-1}),{min:1,max:16});
     }
     field(ch,"Color",t.color,color=>setTrack({color}),{type:"color"});
@@ -253,6 +273,7 @@ function pane(center){
   $("stPiano").hidden=s.pane!=="piano";
   $("stMix").hidden=s.pane!=="mix";
   $("stHistory").hidden=s.pane!=="history";
+  emit("layout");
   if(s.pane==="mix")mixer();
   if(s.pane==="history"){
     $("stHistory").innerHTML=s.doc.history.map(h=>`<div class="st-row ${h.seq===s.doc.position?"current":""}"><strong>${h.actor}</strong>${esc(h.action)} <span class="st-flex"></span>${h.seq===s.doc.position?"Current":""}<small>${new Date(h.modified).toLocaleString()}</small></div>`).join("");
@@ -269,14 +290,6 @@ function pane(center){
 
 export function bindPanels(){
   $("stMeter").innerHTML=Array.from({length:12},(_,i)=>`<option value="${i+1}">${i+1}/4</option>`).join("");
-  const toggle=visible=>{
-    $("stInspector").hidden=!visible;
-    $("stInspectorButton").setAttribute("aria-pressed",visible);
-  };
-  const compact=matchMedia("(max-width: 920px)");
-  toggle(!compact.matches);
-  compact.addEventListener("change",()=>toggle(!compact.matches));
-  $("stInspectorButton").onclick=()=>toggle($("stInspector").hidden);
   $("stAddTrack").onclick=$("stFirstTrack").onclick=async()=>{
     const f=await dialog("Add track",`<label>Sound<select name="voice">${options("keys",true)}</select></label>
       <label>Track name<input name="name" maxlength="96" placeholder="Use sound name"></label>

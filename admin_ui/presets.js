@@ -46,21 +46,31 @@
     playing = null;
   }
 
+  function copyName(base) {
+    for (let n = 2; ; n++) {
+      const suffix = "-" + n;
+      const name = base.slice(0, 48 - suffix.length) + suffix;
+      if (!Object.hasOwn(data.sources, name) && !Object.hasOwn(data.sounds, name)) return name;
+    }
+  }
+
   function edit(id = null) {
     stop();
     original = id;
     dirty = false;
     tell();
-    const item = id ? data.sounds[id] : null;
+    const target = draft?.target;
+    const key = target?.alias ?? id;
+    const item = key && Object.hasOwn(data.sounds, key) ? data.sounds[key] : null;
     const selected = draft?.source ?? item?.source;
     source.replaceChildren(...Object.entries(data.sources).map(([key, name]) => new Option(name + " · " + key, key)));
     if (selected && !Object.hasOwn(data.sources, selected)) source.add(new Option(selected + " · Disabled", selected));
     if (selected) source.value = selected;
     if (!source.length) source.add(new Option("Enable an instrument first", ""));
-    alias.value = id || "";
+    alias.value = target ? copyName(target.alias) : id || "";
     description.value = item?.description || "";
     notes = new Map((item?.articulations || []).map(a => [a.note, a.name]));
-    el("Heading").textContent = item ? "Edit instrument" : "New instrument";
+    el("Heading").textContent = target ? "Edit track instrument" : item ? "Edit instrument" : "New instrument";
     choose(notes.keys().next().value ?? 60);
     update();
   }
@@ -68,18 +78,24 @@
   function update() {
     const available = Object.hasOwn(data.sources, source.value);
     const state = draft?.status;
+    const target = draft?.target;
+    el("Target").hidden = !target;
+    el("Target").textContent = target ? "Save a new sound for “" + target.name + "”. Other tracks will keep " + target.alias + "." : "";
+    el("Save").lastElementChild.textContent = target ? "Save & use on track" : "Save instrument";
     source.disabled = busy || !!original || !!draft || !available;
     el("Route").textContent = alias.value ? "vst:" + alias.value : "";
     el("Status").dataset.state = state || "";
     el("Status").textContent = ({
       opening: "Starting the VST on your desktop…",
       open: "Choose the sound, wait for its samples to load, then close the native window.",
-      ready: "Draft captured. Play a note to check it before saving.",
+      ready: draft?.recovered ? "The editor failed. Your previous draft is intact. Reopen it or save it as is."
+        : "Draft captured. Play a note or reopen the editor to keep adjusting it.",
       failed: "No usable state was captured. Discard this draft and check the plugin and its license."
     })[state] || (!available ? "Enable the source in Plugin library to open or audition it."
       : original ? "Open the saved sound to change its patch. You can also edit its labels here."
       : "Load a preset in the native window, then close it to capture the sound.");
-    el("Open").disabled = !available || !!draft || busy;
+    el("Open").lastElementChild.textContent = state === "ready" || original ? "Reopen VST editor" : "Open VST editor";
+    el("Open").disabled = !available || (!!draft && state !== "ready") || busy;
     el("Discard").hidden = !draft;
     el("Discard").disabled = busy;
     el("Delete").hidden = !original;
@@ -201,20 +217,45 @@
 
   el("Open").onclick = () => action(async () => {
     stop();
-    draft = await request("presets/open", {revision:data.revision, source:source.value, original});
+    draft = draft ? await request("presets/reopen", {draft:draft.id})
+      : await request("presets/open", {revision:data.revision, source:source.value, original});
     watch();
   });
+  document.addEventListener("studio-edit-vst", event => action(async () => {
+    if (draft || dirty) {
+      $("#toPresets").click();
+      tell("Finish the current sound or discard your edits before opening a track.", true);
+      return;
+    }
+    $("#toPresets").click();
+    data = await request("presets");
+    draft = data.draft;
+    if (!draft) {
+      edit();
+      draft = await request("presets/track", event.detail);
+    }
+    edit(draft.original);
+    if (data.draft) tell("An editor draft is already open. Save or discard it first.", true);
+    watch();
+  }));
   el("Discard").onclick = () => action(async () => {
     if (draft.status !== "failed" && !confirm("Discard this capture and close its native editor?")) return;
     stop();
+    const target = draft.target;
     data = await request("presets/discard", {draft:draft.id});
     draft = null;
+    if (target) {
+      edit(null);
+      $("#toStudio").click();
+      return;
+    }
     if (source.value && !Object.hasOwn(data.sources,source.value)) edit();
     tell("Draft discarded.");
   });
   el("Save").onclick = () => action(async () => {
     if (!alias.reportValidity()) return;
     const id = alias.value;
+    const target = draft?.target;
     if (original && original !== id && !confirm("Rename " + original + "? Existing tracks will still refer to the old alias.")) return;
     const articulations = [...notes].sort(([a],[b])=>a-b).map(([note,name])=>({note,name}));
     data = await request("presets/save", {alias:id, source:source.value, original, draft:draft?.id,
@@ -223,6 +264,19 @@
     edit(id);
     tell("Saved vst:" + id + ". Choose it under Sound in Studio.");
     poll();
+    if (target) {
+      try {
+        // The snapshot includes the track's previous controls. Clear those overrides
+        // so the newly captured control values take effect, with one undoable edit.
+        await request("studio/projects/" + target.project + "/edit", {
+          revision:target.revision, operations:[{op:"set_track", track:target.track,
+            values:{instrument:"vst:" + id, parameters:{}}}]
+        });
+        $("#toStudio").click();
+      } catch(e) {
+        tell("Saved vst:" + id + ". The track was not updated. " + e.message + " Choose the saved sound in Studio.", true);
+      }
+    }
   });
   el("Delete").onclick = () => action(async () => {
     if (!confirm("Delete " + original + "? Tracks using this alias will need another sound. The source VST will stay installed.")) return;

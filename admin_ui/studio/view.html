@@ -87,9 +87,11 @@
       </div>
       <div class="st-arrange">
         <div id="stHeaders"><div class="st-legend st-row">Tracks <span id="stCount"></span><small>Mute / Solo</small></div><div id="stTrackList"></div></div>
+        <div class="st-divider" id="stResizeTracks" role="separator" aria-label="Track list width" aria-controls="stHeaders" aria-orientation="vertical" tabindex="0"></div>
         <div id="stTimeline" class="st-scroll"><div><canvas id="stGrid" tabindex="0" aria-label="Arrangement timeline"></canvas></div></div>
         <div id="stEmpty" hidden><button id="stFirstTrack"><svg><use href="#plus"/></svg>Add your first track</button><p>Or drop MIDI or audio here</p></div>
       </div>
+      <div class="st-divider" id="stResizeDock" role="separator" aria-label="Editor height" aria-controls="stPiano" aria-orientation="horizontal" tabindex="0"></div>
       <div class="st-row st-dock-tabs">
         <button data-pane="piano"><svg><use href="#instrument"/></svg>Piano roll</button>
         <button data-pane="mix"><svg><use href="#s-mix"/></svg>Mixer</button>
@@ -112,6 +114,7 @@
       <div id="stMix" hidden></div>
       <div id="stHistory" hidden></div>
     </div>
+    <div class="st-divider" id="stResizeInspector" role="separator" aria-label="Inspector width" aria-controls="stInspector" aria-orientation="vertical" tabindex="0"></div>
     <aside id="stInspector"></aside>
   </div>
   <div id="stStatus" class="st-row"><span id="stOperation" role="status">Ready</span><span class="st-flex"></span><span id="stPerformance" hidden></span><span id="stStats"></span></div>

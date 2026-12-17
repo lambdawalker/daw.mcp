@@ -1,8 +1,10 @@
 /* Studio uses the full viewport. Scroll the timeline, editor and channel strip separately. */
+body:has(> #studioView:not([hidden])) { display: flex; flex-direction: column; height: 100dvh; }
+body:has(> #studioView:not([hidden])) > header, #stProjectBar, #stNotice, #stTransport, #stStatus { flex: none; }
 #studioView {
   --rack: #191c21; --pad: #20242a; --edge: #32373e; --label: #aab5c1; --heads: 210px;
   --row: 64px; --ruler: 46px; --dock: clamp(226px, 31vh, 390px);
-  font-size: 13px; background: var(--bg); min-height: calc(100dvh - 63px);
+  font-size: 13px; background: var(--bg); flex: 1; display: flex; flex-direction: column; min-height: 0;
   color: #e2e7eb; font-variant-numeric: tabular-nums; color-scheme: dark;
 }
 #studioView * { scrollbar-width: thin; scrollbar-color: #434a53 #15181c; }
@@ -46,7 +48,7 @@
 .st-illustration i:nth-child(2) { width: 38%; background-color: #a795ff; margin-left: 52%; }
 .st-illustration i:nth-child(3) { width: 46%; background-color: #e4955a; margin-left: 26%; }
 .st-illustration i:nth-child(4) { width: 22%; background-color: #61b9f4; margin-left: 62%; }
-#stWorkspace { height: max(740px, calc(100dvh - 112px)); display: flex; flex-direction: column; }
+#stWorkspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #stTransport { background: #16191e; border-bottom: 1px solid var(--edge); min-height: 74px; padding: 10px 18px; gap: 16px; flex-wrap: wrap; }
 #studioView .st-buttons { gap: 4px; }
 #studioView .st-buttons button { height: 36px; width: 38px; }
@@ -63,22 +65,45 @@
 #stMeter option { background: var(--panel); }
 .st-master { text-transform: uppercase; letter-spacing: .8px; font-size: 10px; color: var(--label); }
 .st-master .st-row { justify-content: space-between; margin-bottom: 5px; }
-.st-body { display: flex; min-height: 0; flex: 1; }
+.st-body { display: flex; min-height: 360px; flex: 1; --split: 7px; --inspector: clamp(248px,21vw,330px); }
 .st-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.st-divider { flex: 0 0 var(--split); display: grid; place-items: center; background: #111419; cursor: col-resize; touch-action: none; user-select: none; }
+.st-divider::before { content: ""; width: 3px; height: 32px; border-radius: 3px; background: #48525d; }
+#stResizeDock { cursor: row-resize; }
+#stResizeDock::before { height: 3px; width: 42px; }
+.st-divider:is(:hover,:focus-visible,.dragging) { background: #20493f; outline-offset: -2px; }
+.st-divider:is(:hover,:focus-visible,.dragging)::before { background: var(--accent); }
+#stWorkspace:has(.dragging) { user-select: none; }
+#stWorkspace:has(.dragging) * { cursor: inherit !important; }
+@media (pointer: coarse) { .st-body { --split: 13px; } }
 .st-tools, .st-dock-tabs { background: var(--rack); padding: 5px 10px; border-bottom: 1px solid var(--edge); min-height: 43px; gap: 2px; overflow-x: auto; flex: none; }
 .st-tools label { margin: 0 7px; font-size: 12px; }
 .st-tools small { margin-right: 5px; white-space: nowrap; }
+#studioView .st-tools #stInspectorButton { position: sticky; right: 0; box-shadow: 0 0 0 4px var(--rack); }
+#studioView .st-tools #stInspectorButton[aria-pressed=false] { background: var(--rack); }
 .st-arrange { min-height: 0; flex: 1; display: flex; position: relative; }
 .st-scroll { overflow: auto; min-width: 0; flex: 1; overscroll-behavior: contain; position: relative; }
 .st-scroll canvas { display: block; position: sticky; top: 0; left: 0; touch-action: none; }
 .st-scroll canvas:focus-visible { outline: none; }
-#stHeaders { width: var(--heads); overflow: hidden; display: flex; flex-direction: column; border-right: 1px solid var(--edge); }
+#stHeaders { width: var(--heads); flex: none; container-type: inline-size; overflow: hidden; display: flex; flex-direction: column; border-right: 1px solid var(--edge); }
 .st-legend { height: var(--ruler); flex: none; background: var(--rack); font-size: 11px; letter-spacing: .6px; text-transform: uppercase; padding: 0 13px; border-bottom: 1px solid var(--edge); }
 .st-legend small { margin-left: auto; font-size: 10px !important; }
 #stCount { color: var(--accent); }
 #stTrackList { overflow: hidden; min-height: 0; flex: 1; }
 .st-track { height: var(--row); padding: 8px 10px 7px 12px; border-left: 4px solid var(--color); background: var(--rack); border-bottom: 1px solid var(--edge); display: grid; gap: 3px; cursor: pointer; }
 .st-track.current { background: #2a313a; }
+#studioView .st-track .st-edit-vst, #studioView .st-strip .st-edit-vst { padding: 0; height: 20px; color: var(--accent); background: transparent; border-color: transparent; }
+#studioView .st-track .st-edit-vst { font-size: 12px; flex: 1; justify-content: start; gap: 3px; }
+#studioView .st-edit-vst span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#studioView .st-edit-vst svg { width: 13px; height: 13px; }
+#studioView .st-track .st-edit-vst:hover, #studioView .st-strip .st-edit-vst:hover { background: #214339; }
+#stInspector .st-edit-vst { width: 100%; color: var(--accent); }
+@container (max-width: 179px) {
+  .st-legend small, .st-index { display: none; }
+  .st-track { padding-inline: 6px; }
+  .st-track .st-row { gap: 4px; }
+  #studioView .st-track input[aria-label=Volume] { width: 36px; }
+}
 .st-vst { flex: none; display: grid; width: 15px; height: 15px; place-items: center; color: #aab5c1; border-radius: 50%; }
 #studioView .st-vst svg { width: 15px; height: 15px; stroke-width: 2; }
 .st-vst[data-state=idle] { border: 1.5px solid #7c8996; transform: scale(.65); }
@@ -98,7 +123,7 @@
 #studioView .st-ms { width: 22px; height: 21px; padding: 0; font-size: 11px; border-radius: 4px; font-weight: 650; }
 #studioView .st-ms.mute[aria-pressed=true] { background: #ff9996; border-color: #ff9996; color: #412227; }
 #studioView .st-ms.solo[aria-pressed=true] { background: #f4c96c; border-color: #f4c96c; color: #43291a; }
-#stEmpty { position: absolute; left: var(--heads); right: 0; text-align: center; top: 42%; pointer-events: none; }
+#stEmpty { position: absolute; left: calc(var(--heads) + var(--split)); right: 0; text-align: center; top: 42%; pointer-events: none; }
 #stEmpty button { pointer-events: auto; }
 #stEmpty p { margin-top: 8px; }
 .st-dock-tabs { border-top: 1px solid var(--edge); padding: 0 14px; gap: 18px; min-height: 40px; }
@@ -113,13 +138,13 @@
 #stHistory > div.current { color: var(--accent); }
 #stHistory strong { width: 60px; }
 #stMix { overflow: auto; display: flex; background: #14171b; }
-.st-strip { min-width: 122px; width: 15%; text-align: center; border-right: 1px solid var(--edge); border-top: 3px solid var(--color); padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.st-strip { min-height: 210px; min-width: 122px; width: 15%; text-align: center; border-right: 1px solid var(--edge); border-top: 3px solid var(--color); padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .st-strip strong { color: var(--color); width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st-strip.current { background: #232930; }
 .st-strip.master { margin-left: auto; border-left: 1px solid var(--edge); background: var(--rack); position: sticky; right: 0; }
 #studioView .st-strip input { accent-color: var(--color); }
 #studioView .st-strip input.fader { writing-mode: vertical-lr; direction: rtl; width: 24px; height: auto; flex: 1; min-height: 62px; }
-#stInspector { flex: none; width: clamp(248px,21vw,330px); background: var(--rack); border-left: 1px solid var(--edge); overflow: auto; }
+#stInspector { flex: none; width: var(--inspector); background: var(--rack); border-left: 1px solid var(--edge); overflow: auto; }
 #stInspector > section { padding: 13px 15px; border-bottom: 1px solid var(--edge); }
 #stInspector h3 { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #c4ccd7; margin: 0 0 12px; }
 #stInspector label { font-size: 12px; justify-content: space-between; margin: 7px 0; }
@@ -148,10 +173,11 @@
 }
 @media (max-width: 920px) {
   .st-body { position: relative; }
-  #stInspector { position: absolute; top: 43px; bottom: 0; right: 0; z-index: 3; box-shadow: -5px 5px 20px #0005; }
+  #stInspector, #stResizeInspector { position: absolute; top: var(--tools-height, 43px); bottom: 0; }
+  #stInspector { right: 0; z-index: 3; box-shadow: -5px 5px 20px #0005; }
+  #stResizeInspector { right: var(--inspector); width: var(--split); z-index: 4; }
   #stProjectBar { flex-wrap: wrap; }
   #stTransport { padding: 8px; }
-  #stWorkspace { height: max(840px,calc(100dvh - 120px)); }
 }
 @media (max-width: 700px) {
   #studioView { --heads: 130px; --dock: 247px; }
@@ -167,7 +193,6 @@
   #stStatus { font-size: 10px; }
   .st-dock-tabs { gap: 10px; }
   #studioView .st-dock-tabs button { font-size: 12px; }
-  #stWorkspace { height: max(885px,calc(100dvh - 140px)); }
 }
 
 #studioView #stMeter { width: 64px; }

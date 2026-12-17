@@ -78,6 +78,73 @@ class StudioBrowserTest(BrowserTest):
         self.page.locator("#toStudio").click()
         expect(self.page.locator("#stDemo")).to_be_visible()
 
+    def test_resize_studio_panels(self):
+        page = self.page
+        page.click("#stDemo")
+        expect(page.locator("#stGrid")).to_be_visible()
+
+        def size(panel, axis="width"):
+            return page.locator("#st" + panel).bounding_box()[axis]
+
+        def drag(handle, dx=0, dy=0):
+            box = page.locator("#stResize" + handle).bounding_box()
+            x = box["x"] + box["width"] / 2
+            y = box["y"] + box["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + dx, y + dy, steps=5)
+            page.mouse.up()
+
+        tracks, side = size("Headers"), size("Inspector")
+        timeline, height = size("Timeline"), size("Timeline", "height")
+        piano = size("Piano", "height")
+        drag("Tracks", dx=64)
+        drag("Inspector", dx=-52)
+        drag("Dock", dy=-54)
+        self.assertEqual(size("Headers"), tracks + 64)
+        self.assertEqual(size("Inspector"), side + 52)
+        self.assertEqual(size("Timeline"), timeline - 116)
+        self.assertEqual(size("Timeline", "height"), height - 54)
+        self.assertEqual(size("Piano", "height"), piano + 54)
+        if folder := os.environ.get("DAW_TEST_SCREENSHOTS"):
+            page.screenshot(path=str(Path(folder) / "studio-panels.png"))
+        page.click("[data-pane=mix]")
+        mixer = size("Mix", "height")
+        drag("Dock", dy=26)
+        self.assertEqual(size("Mix", "height"), mixer - 26)
+        page.click("[data-pane=history]")
+        history = size("History", "height")
+        page.locator("#stResizeDock").press("ArrowUp")
+        self.assertEqual(size("History", "height"), history + 10)
+        page.reload()
+        page.click("#toStudio")
+        expect(page.locator("#stPiano")).to_be_visible()
+        self.assertEqual(size("Piano", "height"), piano + 54)
+        self.assertEqual(size("Headers"), tracks + 64)
+        self.assertEqual(size("Inspector"), side + 52)
+        page.click("[data-pane=mix]")
+        self.assertEqual(size("Mix", "height"), mixer - 26)
+        page.click("[data-pane=history]")
+        self.assertEqual(size("History", "height"), history + 10)
+        page.click("#stInspectorButton")
+        expect(page.locator("#stResizeInspector")).to_be_hidden()
+        page.click("#stInspectorButton")
+        self.assertEqual(size("Inspector"), side + 52)
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(page.locator("#stInspector")).to_be_hidden()
+        self.assertGreaterEqual(size("Timeline"), 142)
+        page.click("#stInspectorButton")
+        expect(page.locator("#stInspector")).to_be_visible()
+        overlay = size("Inspector")
+        drag("Inspector", dx=30)
+        self.assertEqual(size("Inspector"), overlay - 30)
+        page.set_viewport_size({"width": 1420, "height": 960})
+        expect(page.locator("#stHeaders")).to_have_css("width", f"{tracks + 64:g}px")
+        page.locator("#stResizeTracks").dblclick()
+        self.assertEqual(size("Headers"), tracks)
+        page.locator("#stResizeDock").press("Enter")
+        self.assertEqual(size("History", "height"), history)
+
     def test_agent_session_updates_the_browser_and_mix(self):
         page = self.page
         page.locator("#stDemo").click()
