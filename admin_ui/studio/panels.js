@@ -309,6 +309,11 @@ export function bindPanels(){
   for(const b of document.querySelectorAll("[data-pane]")) b.onclick=()=>{
     s.pane=b.dataset.pane;pane(true);
   };
+  // Add track can open while the first catalog request is still in flight.
+  on("catalog",()=>{
+    const voice=$("stDialog").querySelector("select[name=voice]");
+    if ($("stDialog").open && voice) voice.innerHTML=options(voice.value,true);
+  });
   on("instruments",()=>{
     updateBadges();
     for (const b of document.querySelectorAll(".st-articulation")) b.disabled=!ready() || !track() || instrumentState(track())!=="ready";
