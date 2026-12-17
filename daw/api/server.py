@@ -13,7 +13,7 @@ from typing import Literal
 from uuid import uuid4
 
 import yaml
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
@@ -21,7 +21,7 @@ from python_multipart.multipart import parse_options_header
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from daw.api import ai_session
+from daw.api import ai_session, preview
 from daw.api.body import bounded_body, json_object
 from daw.api.studio import studio_router
 from daw.config.files import CONFIG_FILE, config_stamp, read_config
@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI):
     state.catalog = PluginCatalog()
     state.studio = Studio(CONFIG_FILE.parent / ".studio")
     state.media_upload = asyncio.Lock()
+    state.preview = asyncio.Lock()
     state.config_revision = 1
     state.monitor = getattr(state, "dashboard", None) or HostStatus()
     state.lock = asyncio.Lock()
@@ -384,6 +385,11 @@ async def render(request: Request):
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.websocket("/studio/projects/{pid}/listen")
+async def listen(ws: WebSocket, pid: str):
+    await preview.listen(ws, pid, refresh)
 
 
 render_api.include_router(studio_router())

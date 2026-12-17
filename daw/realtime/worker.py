@@ -127,11 +127,11 @@ def serve(pipe, *args):
 
 
 class Worker:
-    def __init__(self, settings, setup, folder, song):
+    def __init__(self, settings, setup, folder, song, *, target=serve):
         ctx = multiprocessing.get_context("spawn")
         self.pipe, child = ctx.Pipe()
         self.process = ctx.Process(
-            target=serve, args=(child, settings, setup, folder, song), daemon=True
+            target=target, args=(child, settings, setup, folder, song), daemon=True
         )
         try:
             self.process.start()

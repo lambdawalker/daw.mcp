@@ -161,13 +161,17 @@ class Studio:
             load(db, pid, False, command.revision if command else None)
             return self.transport.remote(pid, command)
 
-    def live_update(self, pid, revision):
+    def live_update(self, pid, revision, *, local=True):
         # Check only the revision on the common path. Snapshot the song and version atomically.
         with self.connection() as db:
-            row = load(db, pid, True)
+            row = load(db, pid, local)
             if row["revision"] != revision:
                 return row["revision"], song_at(db, pid, row["pos"])
             return None
+
+    def check_shared(self, pid):
+        with self.connection() as db:
+            load(db, pid, False)
 
     def snapshot(self, local, pid, revision=None) -> Song:
         with self.connection() as db:

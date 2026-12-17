@@ -1,22 +1,55 @@
 """One-use invitations and temporary bearer credentials for the render API."""
 
+import io
 import secrets
+import zipfile
 from hashlib import sha256
+from pathlib import Path
 from time import monotonic
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from starlette.requests import HTTPConnection
 
 INVITE_SECONDS = 15 * 60
 SESSION_SECONDS = 8 * 60 * 60
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 router = APIRouter()
 
+
+def client_archive():
+    # Fixed source allowlist. No generated files, configuration, credentials or paths.
+    data = io.BytesIO()
+    source = Path(__file__).resolve().parents[1] / "client"
+    with zipfile.ZipFile(data, "w") as archive:
+        for name in ("__init__.py", "audio.py", "session.py"):
+            archive.writestr(zipfile.ZipInfo("daw_client/" + name), (source / name).read_bytes())
+    return data.getvalue()
+
+
+CLIENT = client_archive()
+CHECKSUM = sha256(CLIENT).hexdigest()
+
 PROMPT = """Connect to the DAW MIDI renderer
 
 Use the original invitation URL supplied by the user. Keep the URL and both tokens
 private. Never print them, send them to another service, or follow redirects.
 Use an HTTP client that can reach the renderer and set request headers.
+
+For Codex CLI and Python, the same host offers GET /ai/client.zip with SHA-256
+<checksum>
+Download without credentials or redirects from the trusted base only. Verify the
+download against this digest, inspect the Python sources before use, keep the zip
+on sys.path and import daw_client as daw. Use Python 3.10+ and NumPy. WebSocket
+needs websockets 16. Matplotlib and FFmpeg are optional for plots and loudness.
+studio = daw.connect(invitation_url) replaces the manual exchange in steps 1-2.
+Keep that object in the same Python process. If you already exchanged the link,
+reuse studio = daw.Studio(base_url, access_token). Never exchange twice.
+Use studio.projects() and studio.select(project_id) before editing. For audio,
+read GET /studio. Try studio.analyze() for measurements and studio.listen() for
+a short excerpt. Use studio.blocks() for progressive HTTP at maximum speed and
+studio.stream() for WebSocket updates during edits. No local playback required.
+If the client is unavailable use the HTTP API directly.
 
 1. Split the original URL at /ai#token=. The part before it is the base URL.
    The part after it is the one-use invitation. If missing, ask for the full link.
@@ -81,7 +114,7 @@ def unauthorized() -> HTTPException:
     )
 
 
-def credential(request: Request) -> bytes:
+def credential(request: HTTPConnection) -> bytes:
     values = request.headers.getlist("authorization")
     if len(values) != 1 or not values[0].startswith("Bearer "):
         raise unauthorized()
@@ -129,7 +162,21 @@ class AgentAccess:
 @router.get("/ai")
 async def prompt():
     # The fragment stays with the client. Previewing the public prompt does nothing.
-    return PlainTextResponse(PROMPT, headers=PRIVATE)
+    return PlainTextResponse(PROMPT.replace("<checksum>", CHECKSUM), headers=PRIVATE)
+
+
+@router.get("/ai/client.zip")
+async def client():
+    return Response(
+        CLIENT,
+        media_type="application/zip",
+        headers={
+            **PRIVATE,
+            "Content-Disposition": "attachment; filename=daw_client.zip",
+            "X-Content-Type-Options": "nosniff",
+            "X-Client-SHA256": CHECKSUM,
+        },
+    )
 
 
 @router.post("/ai/invite")

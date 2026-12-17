@@ -17,6 +17,7 @@ class HostStatus:
         self._error = ""
         self._activity = deque(maxlen=40)
         self._active = None
+        self._preview = None
         self._limit = None
         self._audio = {}
         self._limits = check_limits()
@@ -78,6 +79,10 @@ class HostStatus:
         with self._lock:
             self._active = None
 
+    def preview(self, mode=None, revision=None, beat=None):
+        with self._lock:
+            self._preview = dict(mode=mode, revision=revision, beat=beat) if mode else None
+
     def record(self, operation: str, status: int, started: float):
         with self._lock:
             self._activity.appendleft(
@@ -125,6 +130,7 @@ class HostStatus:
                 "limits": self._limits,
                 "parallel_loads": self._limit,
                 "activity": list(self._activity),
+                "preview": self._preview,
                 "active": {"seconds": round(now - self._active[0], 1), "aliases": self._active[1]}
                 if self._active
                 else None,
@@ -141,10 +147,16 @@ class ActivityLog:
         operation = scope.get("path", "")
         if operation == "/studio" or operation.startswith("/studio/"):
             # Never display client-provided identifiers, paths or project names.
-            operation = "/studio/" + ("edit" if scope.get("method") == "POST" else "read")
+            endpoint = operation.split("/")[-1]
+            if endpoint in ("stream", "analyze") and scope.get("method") == "POST":
+                operation = "/studio/" + endpoint
+            else:
+                operation = "/studio/" + ("edit" if scope.get("method") == "POST" else "read")
         if scope["type"] != "http" or operation not in {
             "/studio/edit",
             "/studio/read",
+            "/studio/stream",
+            "/studio/analyze",
             "/session",
             "/health",
             "/limits",

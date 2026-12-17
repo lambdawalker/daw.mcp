@@ -14,6 +14,8 @@ from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
 from daw.api.body import bounded_body, json_object
+from daw.api.preview import add_previews
+from daw.realtime.preview import Preview
 from daw.render.midi import InvalidRender
 from daw.render.worker import WorkerUnavailable
 from daw.studio.editing import apply
@@ -126,7 +128,7 @@ def studio_router(host=None, refresh=None):
     def schema():
         return {
             m.__name__: m.model_json_schema()
-            for m in (Song, NewProject, Edits, Bounce, Import, Command)
+            for m in (Song, NewProject, Edits, Bounce, Import, Command, Preview)
         }
 
     @router.get("/instruments")
@@ -341,4 +343,6 @@ def studio_router(host=None, refresh=None):
     router.post(base + "/render", dependencies=[Depends(admission)])(render)
     if local:
         router.post(base + "/monitor", dependencies=[Depends(admission)])(render)
+    else:
+        add_previews(router, body)
     return router

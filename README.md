@@ -59,7 +59,18 @@ After exchanging the invitation, use the session bearer token for `GET /studio` 
 | `POST /edit`, `POST /undo`, `POST /redo` | Apply a batch of up to 256 operations, or step through saved history. |
 | `POST /audio` or `POST /midi` | Send raw PCM WAV or MIDI with `X-Revision` and optional `X-Start-Beat`. |
 | `GET /transport` or `POST /transport` | Check playback status or queue an audition with the host's permission. When active, `realtime` reports the live revision, frames per block, late blocks and dropouts. |
+| `POST /stream` | Receive stereo PCM progressively, at maximum speed by default. |
+| `POST /analyze` | Compute measurements on the host and receive just JSON. |
+| WebSocket `/listen` | Preview a mix or stem while editing it. Each audio block carries its revision and beat. |
 | `POST /render` or `GET /midi` | Download the mix, a stem or an excerpt with measurements, or export MIDI. |
+
+### Audio previews for Codex CLI
+
+Share the song in Studio and send Codex the usual **Copy new AI link** URL. The invitation explains how to get the Python client from the same host. A request such as “Compare the brass and master for bars 8–16, lower the trumpet by 2 dB, then check those bars again” can run entirely on the agent computer and the Python host. Chrome can stay closed. The agent preview uses its own playhead and never opens a device. **AI playback** still controls permission to play on your speakers.
+
+The **Server → Render activity** panel shows remote previews, including the current revision and beat. Make the project private to stop further delivery. A preview can run alongside local playback and a WAV export. Each uses separate plugin instances and consumes additional CPU and memory.
+
+See the [Python client and streaming protocol](docs/agent-audio.md) for a working example, formats, analysis methods, limits and proxy setup.
 
 ## Windows host
 
