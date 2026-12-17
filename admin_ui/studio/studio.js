@@ -83,9 +83,13 @@ function bind(){
   setInterval(poll,1600);
 }
 
-let init;
+let init, visible=false;
 async function show(){
-  if($("studioView").hidden){if(init&&$("stPlay"))emit("hide");return;}
+  if($("studioView").hidden){
+    if(visible)emit("hide");
+    visible=false;
+    return;
+  }
   if(!init)init=fetch("/studio-ui/view.html").then(async response=>{
     if(!response.ok)throw new Error("Studio could not load.");
     $("studioView").innerHTML=await response.text();
@@ -93,6 +97,8 @@ async function show(){
   });
   try{
     await init;
+    if($("studioView").hidden)return;
+    visible=true;
     const refresh=poll();
     if(s.doc && !$("studioView").hidden)emit("show",refresh);
     await refresh;

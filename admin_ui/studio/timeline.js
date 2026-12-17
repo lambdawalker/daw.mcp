@@ -1,4 +1,5 @@
 import { $,s,grid,snap,on,emit,clamp,round,key,track,clip,select,edit,setClip,setSong,notice } from "./model.js";
+import {bindValue} from "./values.js";
 
 const ROW=64, RULER=46, KEY=15, GUTTER=53, HEAD=23;
 const scale = () => Number($("stZoom").value);
@@ -323,8 +324,12 @@ export function bindTimeline(){
   };
   for(const [id,amount] of [["stUp",1],["stDown",-1]])$(id).onclick=()=>setClip({
     notes:clip().notes.map((n,i)=>s.note<0||s.note===i?{...n,pitch:clamp(n.pitch+amount,0,127)}:n)},s.note);
-  $("stVelocity").oninput=e=>{s.velocity=+e.target.value; $("stVelocityText").textContent=s.velocity;};
-  $("stVelocity").onchange=()=>{if(s.note>=0)setClip({notes:clip().notes.map((n,i)=>s.note===i?{...n,velocity:s.velocity}:n)},s.note);};
+  bindValue($("stVelocity"),$("stVelocityText"),{
+    value:s.velocity,label:"Velocity value",preview:n=>{s.velocity=n;},
+    commit:velocity=>{
+      if(s.note>=0)setClip({notes:clip().notes.map((n,i)=>s.note===i?{...n,velocity}:n)},s.note);
+    },
+  });
   $("stBpm").onchange=e=>setSong({bpm:+e.target.value});
   $("stMeter").onchange=e=>setSong({beats_per_bar:+e.target.value});
   $("stFrom").onchange=$("stTo").onchange=()=>setSong({loop_start:+$("stFrom").value,loop_end:+$("stTo").value});

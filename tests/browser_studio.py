@@ -186,6 +186,62 @@ class StudioBrowserTest(BrowserTest):
             expect(page.locator("#stInspector")).to_be_hidden()
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth<=innerWidth"))
 
+    def test_edit_mixer_and_inspector_readouts(self):
+        page = self.page
+        song = Song.model_validate(example()["song"])
+        song.tracks[1].gain_db = -8
+        project = self.host.studio.create(True, song)["id"]
+        expect(page.locator("#stPerformance")).to_be_visible(timeout=12000)
+        page.click("[data-pane=mix]")
+        strips = page.locator("#stMix .st-strip")
+        level = strips.nth(1).get_by_role("spinbutton", name="dB")
+        expect(level).to_have_value("-8")
+        level.click()
+        page.keyboard.type("-3.25")
+        page.keyboard.press("Enter")
+        expect(page.locator("#stSaved")).to_contain_text("Rev 2")
+        expect(strips.nth(1).locator(".fader")).to_have_value("-3.25")
+        expect(page.locator("#stTrackList [aria-label=Volume]").nth(1)).to_have_value("-3.25")
+        expect(strips.first).to_have_class("st-strip current")
+        self.assertEqual(self.host.studio.snapshot(True, project).tracks[1].gain_db, -3.25)
+        level.click()
+        page.keyboard.type("-4")
+        page.keyboard.press("Escape")
+        expect(level).to_have_value("-3.25")
+        level.fill("99")
+        level.press("Enter")
+        self.assertFalse(level.evaluate("e => e.checkValidity()"))
+        level.press("Escape")
+        page.click("#stUndo")
+        expect(level).to_have_value("-8")
+
+        master = strips.last.get_by_role("spinbutton", name="dB")
+        master.click()
+        page.keyboard.type("-2.7")
+        page.keyboard.press("Tab")
+        expect(page.locator("#stInspector [aria-label='Master dB']")).to_have_value("-2.7")
+        expect(strips.last.locator(".fader")).to_be_focused()
+        self.assertEqual(self.host.studio.snapshot(True, project).master_db, -2.7)
+        inspector = page.locator("#stInspector")
+        pan = inspector.get_by_role("spinbutton", name="Pan")
+        pan.click()
+        page.keyboard.type("0.36")
+        page.keyboard.press("Enter")
+        expect(strips.first.locator("[aria-label=Pan]")).to_have_value("0.36")
+        strips.first.locator("[aria-label=Pan]").press("ArrowLeft")
+        expect(pan).to_have_value("0.35")
+        low = inspector.get_by_role("spinbutton", name="Low")
+        low.click()
+        page.keyboard.type("-1")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        expect(inspector.locator("[aria-label=Low]")).to_have_value("-1.5")
+        self.assertEqual(self.host.studio.snapshot(True, project).tracks[0].fx.low_db, -1.5)
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#stNotice")).to_be_hidden()
+        if folder := os.environ.get("DAW_TEST_SCREENSHOTS"):
+            page.screenshot(path=str(Path(folder) / "studio-values.png"))
+
     def test_draw_move_duplicate_export_and_undo(self):
         page = self.page
         page.locator("#stBlank").click()
@@ -196,6 +252,11 @@ class StudioBrowserTest(BrowserTest):
         page.locator("#stKeys").click(position={"x": 90, "y": 112})
         expect(page.locator("#stSaved")).to_contain_text("Rev 3")
         expect(page.locator("#stInspector")).to_contain_text("1 note · 0 controller events")
+        page.click("#stVelocityText")
+        page.keyboard.type("111")
+        page.keyboard.press("Enter")
+        expect(page.locator("#stSaved")).to_contain_text("Rev 4")
+        expect(page.locator("#stVelocity")).to_have_value("111")
         box = page.locator("#stGrid").bounding_box()
         x, y = box["x"] + 40, box["y"] + 75
         page.mouse.move(x, y)
@@ -206,7 +267,7 @@ class StudioBrowserTest(BrowserTest):
         page.locator("#stDuplicate").click()
         expect(page.locator('#stInspector [aria-label="Start"]')).to_have_value("8")
         page.locator("#stUndo").click()
-        expect(page.locator("#stSaved")).to_contain_text("Rev 6")
+        expect(page.locator("#stSaved")).to_contain_text("Rev 7")
         for fmt, magic in [("midi", b"MThd"), ("mix", b"RIFF")]:
             page.locator("#stExport").click()
             page.locator("#stForm select").select_option(fmt)
@@ -394,6 +455,35 @@ class StudioBrowserTest(BrowserTest):
         expect(badges.first).to_have_attribute("data-state", "ready")
         expect(badges.last).to_have_attribute("data-state", "ready")
 
+    def test_navigation_preserves_ready_and_loading_instruments(self):
+        page = self.page
+        path = self.store.path.with_name("instruments.yaml")
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_text("instruments:\n  piano: {vst3: piano.vst3}\n  bass: {vst3: bass.vst3}\n")
+        ctx = multiprocessing.get_context("spawn")
+        gates = {key: ctx.Event() for key in ("piano", "bass")}
+        gates["piano"].set()
+        factory = Mock(side_effect=partial(Worker, owner=partial(controlled_owner, gates=gates)))
+        self.enterContext(patch("daw.api.realtime.Worker", factory))
+        self.library.presets.return_value = (read_config(self.store.path), "v1")
+        song = Song.model_validate(example("vst:piano")["song"])
+        song.tracks[1].instrument = "vst:bass"
+        self.host.studio.create(True, song)
+        badges = page.locator("#stTrackList .st-vst")
+        expect(badges.first).to_have_attribute("data-state", "ready", timeout=12000)
+        expect(badges.last).to_have_attribute("data-state", "loading")
+        page.click("[data-pane=mix]")
+        page.click("#toPresets")
+        page.click("#toServer")
+        gates["bass"].set()
+        expect(badges.last).to_have_attribute("data-state", "ready")
+        page.click("#toStudio")
+        expect(page.locator("#stMix [data-state=ready]")).to_have_count(2)
+        expect(page.locator("#stOperation")).to_contain_text("Live preview · Ready")
+        page.click("#stPlay")
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        factory.assert_called_once()
+
     def test_switch_projects_and_return_with_automatic_preview(self):
         page = self.page
         page.locator("#stDemo").click()
@@ -410,7 +500,7 @@ class StudioBrowserTest(BrowserTest):
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
         expect(page.locator("#stPerformance")).to_be_visible()
         page.locator("#toServer").click()
-        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "true")
         page.locator("#toStudio").click()
         expect(page.locator("#stPerformance")).to_be_visible(timeout=12000)
         expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Play")
@@ -529,5 +619,21 @@ class StudioBrowserTest(BrowserTest):
         page.evaluate("sendNote([128,70,0]);sendNote([208,42])")
         page.locator("#stStop").click()
         expect(page.locator("#stInspector")).to_contain_text("1 note · 3 controller events")
+        page.evaluate("""() => {
+          window.notes=[];
+          const post=Worker.prototype.postMessage;
+          Worker.prototype.postMessage=function(data,...rest){
+            if(data.action==="midi") notes.push([data.kind,data.key]);
+            return post.call(this,data,...rest);
+          };
+        }""")
+        page.evaluate("sendNote([144,62,110])")
         page.locator("#toServer").click()
-        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")
+        page.keyboard.press("a")
+        page.evaluate("sendNote([144,64,110]);sendNote([176,11,100])")
+        self.assertEqual(page.evaluate("notes"), [[9, 62], [8, 62]])
+        page.click("#toStudio")
+        expect(page.locator("#stPerformance")).to_contain_text("128 frames")
+        page.evaluate("sendNote([144,62,110]);sendNote([128,62,0])")
+        page.keyboard.press("a")
+        self.assertEqual(page.evaluate("notes"), [[9, 62], [8, 62]] * 2 + [[9, 60], [8, 60]])
