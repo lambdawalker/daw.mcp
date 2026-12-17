@@ -380,7 +380,10 @@ class LiveSocketTest(unittest.TestCase):
     def test_native_preload_before_play(self):
         path = str(Path(os.environ["MDA_VST3"]).resolve(strict=True))
         state = server.app.state
-        cfg = Settings(instruments={"piano": {"vst3": path, "plugin_name": "mda Piano"}})
+        cfg = Settings(
+            parallel_loads=2,
+            instruments={"piano": {"vst3": path, "plugin_name": "mda Piano"}},
+        )
         self.enterContext(patch.object(state, "settings", cfg))
         song = Song.model_validate(example("vst:piano")["song"])
         song.tracks[1].instrument = "vst:piano"
@@ -391,11 +394,19 @@ class LiveSocketTest(unittest.TestCase):
             self.assertIn(event["type"], ("instrument", "controls"), event)
             if event["type"] == "instrument":
                 updates.append((event["track"], event["state"]))
-        self.assertEqual(
-            updates,
-            [("lead", "loading"), ("lead", "ready"), ("bass", "loading"), ("bass", "ready")],
-        )
+        self.assertEqual(updates[:2], [("lead", "loading"), ("bass", "loading")])
+        self.assertCountEqual(updates[2:], [("lead", "ready"), ("bass", "ready")])
         self.assertFalse(np.frombuffer(ws.receive_bytes(), dtype=np.float32).any())
+        ws.send_json({"action": "play", "beat": 0})
+        ws.send_json({"action": "consumed", "blocks": event["window"]})
+        for _ in range(3 * event["window"]):
+            message = ws.receive()
+            if "bytes" in message:
+                if np.frombuffer(message["bytes"], dtype=np.float32).any():
+                    break
+                ws.send_json({"action": "consumed", "blocks": 1})
+        else:
+            self.fail("Parallel VST tracks produced no live audio")
 
     def test_real_worker_stream_and_concurrent_agent_update(self):
         ws = self.start()

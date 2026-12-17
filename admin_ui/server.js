@@ -166,7 +166,7 @@
     $("#copyInvite").disabled = !address || copying || phase === "error";
     $("#retryLoads").hidden = phase !== "degraded";
     $("#retryLoads").disabled = Boolean(data.active);
-    $("#loadHint").textContent = "Auto uses 60% of " + limits.cores + " available CPU cores. Choose a lower limit for large sample libraries.";
+    $("#loadHint").textContent = "Applies to live preview, agent previews and renders. Auto uses 60% of " + limits.cores + " available CPU cores. Choose a lower limit for large sample libraries.";
     drawLoads();
     drawActivity(data);
   }
