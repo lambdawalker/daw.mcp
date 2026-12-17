@@ -52,8 +52,12 @@ class Sampler(Synth):
         assert threading.current_thread() is threading.main_thread()
         assert "DAW_API_TOKEN" not in os.environ
         if self.samples:
-            assert self.samples == STATE and self.dynamics == 0.8
-            self.samples = b"new state"
+            assert self.samples == STATE
+            if self.dynamics == 0.3:
+                self.samples = b"track override"
+            else:
+                assert self.dynamics == 0.8
+                self.samples = b"new state"
         else:
             assert self.dynamics == 0.2
             self.samples = STATE
@@ -74,6 +78,8 @@ def native_capture(*args):
     # CI has no human to choose a sound. Change a real VST control in place
     # of a mouse gesture and let the production capture read the complete state.
     def change(plugin, title):
+        if args[1].state:
+            assert abs(plugin.envelope_decay - 40.0) <= 1
         plugin.envelope_decay = 40.0
         plugin([], duration=0.1, sample_rate=44100, reset=False)
 
@@ -140,22 +146,69 @@ class PresetTests(unittest.TestCase):
     def draft(self, original=None, status="ready"):
         revision = self.library_view()["revision"]
         key = self.post("open", revision=revision, source="kontakt", original=original)["id"]
+        self.wait_draft(key, status)
+        return dict(
+            source="kontakt",
+            alias=original or ALIAS,
+            original=original,
+            revision=revision,
+            draft=key,
+            description="Cuba Conga Set",
+            articulations=MAP,
+        )
+
+    def wait_draft(self, key, status="ready"):
         deadline = time.monotonic() + 18
         while time.monotonic() < deadline:
             draft = self.library_view()["draft"]
+            self.assertEqual(draft["id"], key)
             if draft["status"] in ("ready", "failed"):
                 self.assertEqual(draft["status"], status)
-                return dict(
-                    source="kontakt",
-                    alias=original or ALIAS,
-                    original=original,
-                    revision=revision,
-                    draft=key,
-                    description="Cuba Conga Set",
-                    articulations=MAP,
-                )
+                return draft
             time.sleep(0.04)
         self.fail("Capture stalled")
+
+    def test_reopen_uses_last_snapshot_and_keeps_it_on_failure(self):
+        before = self.path.read_bytes()
+        info = self.draft()
+        key = info["draft"]
+        self.assertEqual(self.ai.post(self.url + "/reopen", json={"draft": key}).status_code, 404)
+        self.post("reopen", 422, draft=key, state="other")
+        second = self.post("reopen", draft=key)
+        self.assertNotEqual(second["id"], key)
+        self.assertFalse(self.wait_draft(second["id"])["recovered"])
+        self.post("discard", 409, draft=key)
+        self.post("save", 409, **info)
+        with patch("daw.plugins.presets.capture", no_state):
+            third = self.post("reopen", draft=second["id"])
+            self.assertTrue(self.wait_draft(third["id"])["recovered"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.post("save", **(info | {"draft": third["id"]}))
+        path = Path(read_config(self.config).instruments[ALIAS].state)
+        self.assertEqual(path.read_bytes(), b"new state0.8")
+
+    def test_track_editor_uses_track_overrides_and_keeps_original(self):
+        self.post("save", **self.draft())
+        song = example("vst:" + ALIAS)
+        song["song"]["tracks"][0]["parameters"] = {"dynamics": 0.3}
+        doc = self.ai.post("/studio/projects", json=song).json()
+        target = dict(project=doc["id"], track="lead", revision=doc["revision"])
+        self.assertEqual(self.ai.post(self.url + "/track", json=target).status_code, 404)
+        self.post("track", 409, **(target | {"revision": 2}))
+        self.post("track", 404, **(target | {"track": "unknown"}))
+        self.post("track", 422, **(target | {"track": "bass"}))
+        self.post("track", 422, **target, vst3="other.vst3")
+        view = self.post("track", **target)
+        self.assertEqual(view["target"], {**target, "name": "Lead", "alias": ALIAS})
+        self.wait_draft(view["id"])
+        fields = dict(source="kontakt", revision=view["revision"], draft=view["id"])
+        self.post("save", 409, **fields, alias=ALIAS, original=ALIAS)
+        self.post("save", **fields, alias="instrument-copy")
+        instruments = read_config(self.config).instruments
+        self.assertEqual(
+            Path(instruments["instrument-copy"].state).read_bytes(), b"track override0.8"
+        )
+        self.assertEqual(Path(instruments[ALIAS].state).read_bytes(), STATE + b"0.8")
 
     def test_capture_edit_delete_and_fail_closed(self):
         before = self.path.read_bytes()
@@ -221,6 +274,7 @@ class PresetTests(unittest.TestCase):
             self.post("discard", draft=failed["draft"])
         draft = self.draft()
         self.path.write_bytes(self.path.read_bytes() + b"# external edit\n")
+        self.post("reopen", 409, draft=draft["draft"])
         self.post("save", 409, **draft)
         self.post("discard", draft=draft["draft"])
         self.assertFalse((self.folder / "patches").exists())
@@ -310,7 +364,10 @@ class PresetTests(unittest.TestCase):
             f"instruments:\n  kontakt: {{vst3: '{vst}', plugin_name: mda Piano}}\n"
         )
         with patch("daw.plugins.presets.capture", native_capture):
-            self.post("save", **self.draft())
+            info = self.draft()
+            again = self.post("reopen", draft=info["draft"])
+            self.assertFalse(self.wait_draft(again["id"])["recovered"])
+            self.post("save", **(info | {"draft": again["id"]}))
         restored = open_instrument(read_config(self.config).instruments[ALIAS])
         restored([], duration=0.1, sample_rate=44100, reset=False)
         self.assertAlmostEqual(restored.envelope_decay, 40.0, delta=1)

@@ -18,10 +18,19 @@ from daw.api.studio import studio_router
 from daw.config.models import HostSettings
 from daw.config.parallel import MAX_MANUAL_CHECKS
 from daw.config.store import SettingsConflict, SettingsStore
-from daw.plugins.presets import DeleteSound, Discard, DraftID, OpenSound, Presets, SaveSound
+from daw.plugins.presets import (
+    DeleteSound,
+    DraftID,
+    DraftRef,
+    OpenSound,
+    OpenTrack,
+    Presets,
+    SaveSound,
+)
 from daw.plugins.whitelist import Whitelist
 from daw.render.requests import Audition, LoadSelection
 from daw.schema import MAX_INSTRUMENTS, Alias, StrictModel
+from daw.studio.models import ProjectError
 
 HOST = "127.0.0.1"
 UI = ROOT / "admin_ui"
@@ -84,7 +93,7 @@ async def payload(request: Request, model: type[StrictModel], limit: int = 4096)
     try:
         return model.model_validate_json(data)
     except ValidationError as exc:
-        if model in (OpenSound, SaveSound, DeleteSound, Discard, PlaySound):
+        if model in (OpenSound, SaveSound, DeleteSound, DraftRef, PlaySound, OpenTrack):
             raise HTTPException(
                 422, "Check the alias and MIDI values. Each note needs a unique number and a name."
             ) from None
@@ -225,6 +234,24 @@ def create_admin(
     async def open_sound(request: Request):
         return await host_settings(presets.open, await payload(request, OpenSound))
 
+    @app.post("/api/presets/track")
+    async def edit_track(request: Request):
+        target = await payload(request, OpenTrack)
+        if state is None or not hasattr(state, "studio"):
+            raise HTTPException(409, "Open a Studio project first.")
+        try:
+            song = await run(state.studio.snapshot, True, target.project, target.revision)
+        except ProjectError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+        track = next((t for t in song.tracks if t.id == target.track), None)
+        if track is None:
+            raise HTTPException(404, "Track not found.")
+        return await host_settings(presets.open, target, track)
+
+    @app.post("/api/presets/reopen")
+    async def reopen_sound(request: Request):
+        return await host_settings(presets.reopen, await payload(request, DraftRef))
+
     @app.post("/api/presets/save")
     async def save_sound(request: Request):
         await host_settings(presets.save, await payload(request, SaveSound, 65536))
@@ -237,7 +264,7 @@ def create_admin(
 
     @app.post("/api/presets/discard")
     async def discard(request: Request):
-        await run(presets.discard, await payload(request, Discard))
+        await run(presets.discard, await payload(request, DraftRef))
         return await host_settings(presets.list)
 
     @app.post("/api/presets/audition")

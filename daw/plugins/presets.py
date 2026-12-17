@@ -19,6 +19,7 @@ from daw.plugins.models import Preset, Sound
 from daw.plugins.window import prepare_desktop, show_editor
 from daw.render.pool import RenderPool
 from daw.schema import Alias, StrictModel
+from daw.studio.models import Key, Version
 
 MAX_STATE = 128 * 1024**2
 Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -43,24 +44,38 @@ class DeleteSound(StrictModel):
     alias: Alias
 
 
-class Discard(StrictModel):
+class DraftRef(StrictModel):
     draft: DraftID
+
+
+class OpenTrack(Version):
+    project: Key
+    track: Key
 
 
 def fingerprint(spec):
     return Plugin(Path(spec.vst3), "", spec.plugin_name).fingerprint()
 
 
-def capture(pipe, spec, stamp, title, rate):
+def capture(pipe, spec, stamp, title, rate, parameters=None):
     """The plugin and its GUI live only on this child process's main thread."""
     os.environ.pop("DAW_API_TOKEN", None)
     prepare_desktop()
-    from daw.plugins.instruments import open_instrument
+    from daw.plugins.instruments import apply_values, open_instrument, validate_values
 
     with pipe:
         if not stamp or fingerprint(spec) != stamp:
             raise ValueError("Instrument changed")
-        plugin = open_instrument(spec)
+        if parameters:
+            # Use the same exposed controls and validation as Studio playback.
+            from daw.render.engine import Slot
+
+            slot = Slot.load(spec, rate)
+            plugin = slot.plugin
+            validate_values(slot.schema, parameters)
+            apply_values(plugin, parameters)
+        else:
+            plugin = open_instrument(spec)
         plugin([], duration=512 / rate, sample_rate=rate, num_channels=2, reset=False)
         pipe.send_bytes(b"open")
         show_editor(plugin, title + " · daw.mcp")
@@ -71,21 +86,26 @@ def capture(pipe, spec, stamp, title, rate):
 
 
 class Draft:
-    def __init__(self, request, spec, host):
+    def __init__(self, request, spec, host, *, target=None, parameters=None, previous=None):
         self.request, self.spec, self.host = request, spec, host
+        self.target = target
         self.id = secrets.token_urlsafe(18)
         self.stamp = fingerprint(spec)
         if not self.stamp:
             raise HTTPException(409, "Check the enabled plugin installation.")
-        self.data = None
+        self.data = previous
+        self.recovered = False
         self.status = "opening"
         self.pool = self.directory = None
+        if previous:
+            spec = self.snapshot()
+        title = target["name"] if target else request.original or request.source
         ctx = multiprocessing.get_context("spawn")
         reader, writer = ctx.Pipe(duplex=False)
         self.process = ctx.Process(
             target=capture,
             daemon=True,
-            args=(writer, spec, self.stamp, request.original or request.source, host.sample_rate),
+            args=(writer, spec, self.stamp, title, host.sample_rate, parameters),
         )
         with writer:
             self.process.start()
@@ -108,29 +128,42 @@ class Draft:
                 raise ValueError("The plugin did not return a usable state")
             self.data, self.status = data, "ready"
         except (ValueError, OSError, EOFError):
-            self.status = "failed"
+            # A failed second pass must leave the last good capture available.
+            self.recovered = bool(self.data)
+            self.status = "ready" if self.recovered else "failed"
         finally:
             if self.process.is_alive():
                 self.process.kill()
             self.process.join(5)
 
     def view(self):
-        return {**self.request.model_dump(), "id": self.id, "status": self.status}
+        return {
+            **self.request.model_dump(),
+            "id": self.id,
+            "status": self.status,
+            "target": self.target,
+            "recovered": self.recovered,
+        }
 
     def verify(self):
         if self.status != "ready" or not self.data or fingerprint(self.spec) != self.stamp:
             raise HTTPException(409, "Close the editor and wait for a valid snapshot.")
 
+    def snapshot(self):
+        if self.directory is None:
+            self.directory = TemporaryDirectory()
+        path = Path(self.directory.name) / "draft.vststate"
+        path.write_bytes(self.data)
+        # The snapshot already includes all saved parameters and track overrides.
+        spec = self.spec.model_copy(update={"state": str(path), "preset": None, "defaults": {}})
+        spec._configured = None
+        return spec
+
     def audition(self, note):
         self.verify()
         if not self.pool:
             # Restore in a new native instance, just as a future track will.
-            self.directory = TemporaryDirectory()
-            path = Path(self.directory.name) / "draft.vststate"
-            path.write_bytes(self.data)
-            spec = self.spec.model_copy(update={"state": str(path), "preset": None, "defaults": {}})
-            spec._configured = None
-            settings = Settings(**self.host.model_dump(), instruments={note.alias: spec})
+            settings = Settings(**self.host.model_dump(), instruments={note.alias: self.snapshot()})
             self.pool = RenderPool(settings, lambda *_: None)
         return note.render(self.pool)
 
@@ -190,20 +223,48 @@ class Presets:
                 "draft": self.draft.view() if self.draft else None,
             }
 
-    def open(self, request):
+    def open(self, request, track=None):
         with self.lock:
             if self.draft:
                 raise HTTPException(409, "Save or discard the current editor draft first.")
-            settings, _ = self.library.presets(request.revision)
+            target = parameters = None
+            if track is not None:
+                settings, revision = self.library.presets()
+                preset = settings.configured_instruments.get(track.alias)
+                source = preset.source if preset else track.alias
+                if not source:
+                    raise HTTPException(422, "Choose a VST track.")
+                target = {**request.model_dump(), "alias": track.alias, "name": track.name}
+                parameters = track.parameters
+                # Studio captures a new alias. The library editor can edit a shared alias.
+                request = OpenSound(revision=revision, source=source)
+            else:
+                settings, _ = self.library.presets(request.revision)
+                preset = settings.configured_instruments.get(request.original)
             spec = settings.instruments.get(request.source)
             if not spec:
                 raise HTTPException(409, "Choose an enabled VST.")
-            if request.original:
-                original = settings.configured_instruments.get(request.original)
-                if not original or original.source != request.source:
-                    raise HTTPException(409, "Choose the saved sound's original plugin.")
-                spec = original.resolve(spec, self.library.path)
-            self.draft = Draft(request, spec, self.host())
+            if request.original and (not preset or preset.source != request.source):
+                raise HTTPException(409, "Choose the saved sound's original plugin.")
+            if preset:
+                spec = preset.resolve(spec, self.library.path)
+            self.draft = Draft(request, spec, self.host(), target=target, parameters=parameters)
+            return self.draft.view()
+
+    def reopen(self, request):
+        with self.lock:
+            current = self.current(request.draft)
+            self.library.presets(current.request.revision)
+            current.verify()
+            # Issue a fresh ID so a late save/discard cannot affect this editor pass.
+            self.draft = Draft(
+                current.request,
+                current.spec,
+                current.host,
+                target=current.target,
+                previous=current.data,
+            )
+            current.close()
             return self.draft.view()
 
     def audition(self, note, key):

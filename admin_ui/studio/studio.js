@@ -1,5 +1,6 @@
 import { $, s, on, emit, esc, poll, open, write, setSong, mutate, notice, dialog } from "./model.js";
 import { bindPanels } from "./panels.js";
+import { bindLayout } from "./layout.js";
 import { bindTimeline, duplicate, erase } from "./timeline.js";
 import { bindTransport } from "./transport.js";
 
@@ -47,7 +48,7 @@ async function rename(){
 function bind(){
   on("list",list);
   on("document",redraw);
-  bindPanels();bindTimeline();bindTransport();
+  bindLayout();bindPanels();bindTimeline();bindTransport();
   $("stProjects").onchange=e=>open(e.target.value);
   $("stNew").onclick=$("stBlank").onclick=newProject;
   $("stDemo").onclick=()=>write("/studio/projects",{template:"groove"});
@@ -64,7 +65,7 @@ function bind(){
   $("stRedo").onclick=()=>mutate("/redo");
   $("stDismissNotice").onclick=()=>notice();
   document.addEventListener("keydown",e=>{
-    if($("studioView").hidden||!s.doc||$("stDialog").open||e.target.closest("input,select,textarea")||e.repeat)return;
+    if($("studioView").hidden||!s.doc||$("stDialog").open||e.target.closest("input,select,textarea,.st-divider")||e.repeat)return;
     if(e.code==="Space"){e.preventDefault();$(s.recording?"stStop":"stPlay").click();return;}
     if(s.recording)return;
     if(e.ctrlKey||e.metaKey){

@@ -70,13 +70,14 @@
       </section>
       <section class="panel sound-editor">
         <div class="line"><h2 id="soundHeading">New instrument</h2><code id="soundRoute"></code></div>
+        <p id="soundTarget" hidden></p>
         <div class="sound-fields">
           <label>Enabled VST<select id="soundSource"></select></label>
           <label>Unique alias<input id="soundAlias" placeholder="cuba-congas" maxlength="48" autocomplete="off" spellcheck="false" required pattern="[a-z][a-z0-9_\-]{0,47}" title="Use lowercase letters, digits, hyphens and underscores. Start with a letter."></label>
         </div>
         <label>Description for agents<input id="soundDescription" maxlength="320" placeholder="Cuba · Conga Set, hand percussion"></label>
         <div class="sound-capture">
-          <button id="soundOpen"><svg><use href="#launch"/></svg>Open VST editor</button>
+          <button id="soundOpen"><svg><use href="#launch"/></svg><span>Open VST editor</span></button>
           <p id="soundStatus" role="status"></p>
           <button id="soundDiscard" hidden>Discard draft</button>
         </div>
@@ -103,7 +104,7 @@
         <div class="line sound-actions">
           <button id="soundDelete" class="danger" hidden>Delete</button>
           <div class="actions"><button id="soundReset">Reset</button>
-          <button id="soundSave" class="primary"><svg><use href="#check"/></svg>Save instrument</button></div>
+          <button id="soundSave" class="primary"><svg><use href="#check"/></svg><span>Save instrument</span></button></div>
         </div>
       </section>
     </div>
