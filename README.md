@@ -31,7 +31,7 @@ Sharing gives **all invited sessions on this host** read, edit and render access
 
 ### Real-time playback
 
-1. Open a project and choose **Real time** beside the master meter. Choose a stereo output and start at **256 frames**. Select your audio interface for direct host output. **Browser · Web Audio** also works without a host audio device and adds a small playback queue.
+1. Open a project and choose **Real time** beside the master meter. Choose a stereo output and start at **256 frames**. Select your audio interface for direct host output. **Browser · Web Audio** also works without a host audio device. It queues up to 48 ms of audio at 48 kHz with 256-frame blocks. Hover over the status bar counters for your current output timing.
 2. Optionally enable **Listen to connected MIDI keyboards** and grant Chrome permission. Choose **Connect**. The Python worker loads an independent instance for each VST3 track in this project. Large sample libraries can take time to load.
 3. Select a MIDI track, then play your keyboard or click the piano roll. With computer keys enabled, use **A W S E D F T G Y H U J K O L P** for C4 through E5. This takes over the **S** shortcut while connected. The split button still works. Choose **Record** to save a take.
 4. Press **Play** to start at the playhead. Move the mixer faders, adjust exposed VST parameters or edit the arrangement during playback. Shared agent edits also take effect as they arrive. To have the agent start and stop playback, enable **AI playback** separately.

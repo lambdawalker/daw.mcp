@@ -43,9 +43,9 @@ def stream(pipe, settings, setup, folder, song):
     rate = settings.sample_rate
     budget = setup.frames / rate
     browser = setup.output == "browser"
-    # Limit the web client to about 32 ms of lookahead. Only consumption by
-    # the audio worklet grants more credit. A suspended tab cannot build a backlog.
-    window = max(3, math.ceil(0.032 / budget))
+    # Reserve two whole blocks for the worker round trip in addition to the
+    # jitter buffer. Only worklet consumption grants more credit.
+    window = math.ceil(0.036 / budget) + 2
     credits = window
     late = underruns = blocks = 0
     elapsed = 0.0

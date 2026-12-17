@@ -7,7 +7,7 @@ export const ready = () => !!session?.ready;
 export const performanceReport = () => session?.counters;
 export function send(action, values = {}) {
   if (!ready()) return;
-  if (session.ws.readyState === WebSocket.OPEN) session.ws.send(JSON.stringify({action,...values}));
+  session.stream.postMessage({action,...values});
 }
 
 export function midi(t, kind, key, value = 0) {
@@ -28,10 +28,7 @@ export function disconnect(message="") {
   rt.events.abort();
   if (rt.worklet) rt.worklet.disconnect();
   rt.ctx?.close().catch(()=>{});
-  if (rt.ws) {
-    rt.ws.onclose = rt.ws.onerror = rt.ws.onmessage = null;
-    rt.ws.close();
-  }
+  rt.stream?.terminate();
   setButton("Real time", false);
   $("stPerformance").hidden = true;
   s.liveInstruments = {};
@@ -88,15 +85,13 @@ function connected(rt, data) {
   rt.rate = data.rate;
   rt.frames = data.frames;
   rt.latency = data.latency;
+  rt.queueMs = Math.ceil(1000*data.window*data.frames/data.rate);
   if (rt.ctx) {
     rt.worklet = new AudioWorkletNode(rt.ctx, "studio-output", {
       numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[2], processorOptions:data
     });
-    rt.worklet.port.onmessage = ({data}) => {
-      if (session !== rt) return;
-      rt.underruns = data.underruns;
-      send("consumed",{blocks:data.blocks});
-    };
+    rt.stream.postMessage({port:rt.worklet.port}, [rt.worklet.port]);
+    rt.worklet.onprocessorerror=()=>{if(session===rt)disconnect("Browser audio failed. Reconnect to resume.");};
     rt.worklet.connect(rt.ctx.destination);
   }
   rt.ready = true;
@@ -109,7 +104,7 @@ function connected(rt, data) {
 
 function report(rt, data) {
   if (s.doc?.revision < data.revision) poll();
-  const drops = data.underruns + rt.underruns;
+  const drops = data.underruns;
   rt.counters = {frames:rt.frames,revision:data.revision,late:data.late,dropouts:drops};
   const field = $("stPerformance");
   field.hidden = false;
@@ -117,13 +112,13 @@ function report(rt, data) {
   field.textContent = [rt.ctx?"Browser":"Device", rt.frames+" frames",
     data.load.toFixed(0)+"% DSP", data.late+" late", drops+" dropouts"].join(" · ");
   field.title = rt.rate+" Hz · "+(1000*rt.frames/rt.rate).toFixed(2)+" ms per block. "+
-    (rt.ctx?"Browser output adds a short playback queue.":"Reported device latency "+rt.latency+" ms. ")+
+    (rt.ctx?"Browser playback queues up to "+rt.queueMs+" ms of audio.":"Reported device latency "+rt.latency+" ms. ")+
     " Late counts processing deadlines missed. Increase the buffer if you hear dropouts.";
   rt.update(data);
 }
 
 async function connect(options, callbacks) {
-  const rt = session = {...callbacks, events:new AbortController(), underruns:0};
+  const rt = session = {...callbacks, events:new AbortController()};
   setButton("Connecting…",true);
   status("Opening real-time audio…");
   try {
@@ -142,23 +137,11 @@ async function connect(options, callbacks) {
     }
     if (session !== rt) return;
     listen(rt,options.keyboard,devices);
-    const ws = rt.ws = new WebSocket("ws://"+location.host+"/api/studio/realtime");
-    ws.binaryType="arraybuffer";
-    ws.onopen=()=>{
-      if (session !== rt) return;
-      ws.send(sessionStorage.getItem("admin"));
-      ws.send(JSON.stringify({project:s.doc.id,revision:s.doc.revision,frames:+options.frames,
-        output:browser?"browser":"host",device:browser?null:+options.output}));
-      status("Preparing live instruments…");
-    };
-    ws.onmessage=({data})=>{
+    const stream = rt.stream = new Worker("/studio-ui/stream.js");
+    stream.onerror=()=>{if(session===rt)disconnect("Could not open the live audio connection.");};
+    stream.onmessage=({data:event})=>{
       if (session !== rt) return;
       try {
-        if (data instanceof ArrayBuffer) {
-          rt.worklet.port.postMessage(data,[data]);
-          return;
-        }
-        const event=JSON.parse(data);
         if (event.type==="ready") connected(rt,event);
         else if (event.type==="status") report(rt,event);
         else if (event.type==="controls") {
@@ -169,7 +152,12 @@ async function connect(options, callbacks) {
         else if (event.type==="error") disconnect(event.detail);
       } catch(e) { disconnect(e.message); }
     };
-    ws.onclose=()=>{ if(session===rt) disconnect("Real-time session ended. Reconnect to resume."); };
+    stream.postMessage({
+      token:sessionStorage.getItem("admin"),
+      setup:{project:s.doc.id,revision:s.doc.revision,frames:+options.frames,
+        output:browser?"browser":"host",device:browser?null:+options.output}
+    });
+    status("Preparing live instruments…");
   } catch(e) { if(session===rt) disconnect(e.message); }
 }
 
