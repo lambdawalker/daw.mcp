@@ -324,7 +324,7 @@ class Engine:
             else:
                 c.midi(cmd.kind, cmd.key, cmd.value)
 
-    def regions(self):
+    def regions(self, valid_frames=None):
         if not self.playing:
             return []
         if not self.loop:
@@ -333,8 +333,9 @@ class Engine:
                 self.release()
                 return []
             # Run through to the end of this block to deliver note-offs exactly at song.end.
-            result = [(self.position, self.frames, 0)]
-            self.position = min(self.finish, self.position + self.frames)
+            count = valid_frames or self.frames
+            result = [(self.position, count, 0)]
+            self.position = min(self.finish, self.position + count)
             return result
         first = min(self.frames, self.end - self.position)
         result = [(self.position, first, 0)]
@@ -361,9 +362,9 @@ class Engine:
                     0.13 * np.sin(2 * np.pi * freq * t) * np.exp(-125 * t)
                 )
 
-    def block(self):
+    def block(self, valid_frames=None):
         position = self.position
-        regions = self.regions()
+        regions = self.regions(valid_frames)
         result = np.zeros((2, self.frames), np.float32)
         silent = not self.playing and not self.inputs and self.remaining <= 0
         if silent and not any(c.pending for c in self.channels.values()):
@@ -385,7 +386,8 @@ class Engine:
         else:
             result *= np.linspace(self.last_gain, master, self.frames, dtype=np.float32)
         self.last_gain = master
-        value = peak(result)
+        # A partial preview block must not be attenuated by samples beyond the cut.
+        value = peak(result if valid_frames is None else result[:, :valid_frames])
         self.protection = min(
             1 - (1 - self.protection) * self.recover, self.limit / max(value, 1e-12)
         )

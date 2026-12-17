@@ -5,6 +5,7 @@ description = "Authenticated MIDI-to-WAV rendering with local VST3 instruments"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anyio==4.16.0",
     "click==8.5.1",
     "fastapi==0.141.1",
     "json5==0.17.3",

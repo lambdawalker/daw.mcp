@@ -117,7 +117,7 @@ class RendererServer(uvicorn.Server):
             "To start a session, send only the full URL below to a trusted AI\n"
             f"with HTTP access to this host. Use it once within {INVITE_SECONDS // 60} minutes.\n"
             "The AI can create and edit shared Studio projects, browse scanned plugins\n"
-            "and render enabled instruments.\n"
+            "and stream or analyze shared audio with the Python client at /ai/client.zip.\n"
             "Keep DAW_API_TOKEN private.\n"
             f"{base}{app.state.access.invite()}",
             flush=True,
@@ -171,6 +171,8 @@ def main(admin_port, no_browser, public_url, **options):
     options["headers"] = [header.split(":", 1) for header in options["headers"]]
     if options["lifespan"] == "off":
         raise click.UsageError("The renderer requires lifespan startup for authentication.")
+    options["ws_max_size"] = min(8192, options["ws_max_size"])
+    options["ws_per_message_deflate"] = False
     config = uvicorn.Config("daw.api.server:launcher_app", factory=True, **options)
     # Keep frequent local status polls out of the renderer's access log.
     logging.getLogger("uvicorn.access").addFilter(

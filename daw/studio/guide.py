@@ -47,7 +47,7 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
 6. GET /limits before bouncing. POST /studio/projects/{id}/render with {"revision":N}
    returns stereo WAV plus X-Audio-Metrics with per-track peaks. Include start and end
    in beats for a passage. Include track (an ID) to isolate a stem regardless of mute
-   and solo. tail_seconds defaults to the host default. All endpoints share one renderer.
+   and solo. tail_seconds defaults to the host default. WAV exports share one renderer.
    Use a shorter range for long pieces, retaining original beat positions. Inspect the
    audio and metrics before claiming success. GET /studio/projects/{id}/midi downloads
    type 1 MIDI for all MIDI tracks. Report the project name, changes and revision to the user.
@@ -61,4 +61,30 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
    picks up shared edits during playback. Group edits into a batch and allow time to load
    new instruments. If dropouts increase, suggest a larger buffer in Studio > Real time.
    Live playback can exceed export duration limits. Use /render for final audio.
+8. For private analysis append /stream or /analyze to the shared project URL.
+   POST {"revision":N,"start":0,"end":4} for the first four beats. End is exclusive
+   and defaults to the song end. Omit track for the master, or set track to an ID
+   or tracks to an array of IDs for an isolated mix. No extra tail. See Preview
+   in /studio/schema. /analyze returns JSON with level, spectrum, timing, stereo
+   and approximate single-note pitch. /stream returns progressive interleaved stereo
+   pcm_f32le at X-Audio-Sample-Rate. Require exactly X-Audio-Frames * 8 bytes.
+   Both freeze the requested revision. Use one preview at a time. Close promptly.
+   For edits during playback use WebSocket /listen with the same Authorization
+   header and no Origin or query. Send the same JSON options. Optional loop=true,
+   speed="maximum" or "realtime" (default on WebSocket). Wait for ready then send
+   {"action":"next"} per block. Read JSON block metadata then binary PCM. Watch
+   revision, beat and cycle. Stop on end or error. Close or send {"action":"stop"}.
+   Python client from GET /ai/client.zip with an existing session:
+   import daw_client as daw
+   studio = daw.Studio(base_url, access_token).select(project_id)
+   report = studio.analyze()
+   clip = studio.listen(track="master", start_bar=1, end_bar=2)
+   clip.save("excerpt.wav")
+   clip.spectrogram("excerpt.png")  # optional Matplotlib
+   clip.loudness()  # optional FFmpeg
+   Bars are one-based and inclusive. Track names must be unique or use IDs.
+   For long songs iterate studio.blocks(). For live updates iterate studio.stream().
+   Compare the same range before and after an edit. Report silence, levels and timing
+   as measurements. Only claim to hear an excerpt if your model actually received it.
+   A clean peak level alone cannot establish musical quality.
 """

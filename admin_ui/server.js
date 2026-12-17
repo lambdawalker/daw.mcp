@@ -98,14 +98,18 @@
     };
   }
 
-  function drawActivity({ active, activity, phase }) {
-    const busy = Boolean(active);
-    $("#renderState").textContent = phase === "loading" ? "Loading" : busy ? "Rendering" : "Idle";
+  function drawActivity({ active, preview, activity, phase }) {
+    const busy = Boolean(active || preview);
+    const mode = {stream: "HTTP preview", listen: "Live preview", analyze: "Audio analysis"};
+    $("#renderState").textContent = phase === "loading" ? "Loading" : active ? "Rendering" : preview ? "AI preview" : "Idle";
     $("#renderState").classList.toggle("checking", busy);
     $("#activeRender").hidden = !busy;
     if (busy) {
-      $("#activeRender strong").textContent = active.aliases.join(", ");
-      $("#activeRender span").textContent = elapsed(active.seconds);
+      const text = active ? [active.aliases.join(", ")] : [];
+      if (preview) text.push(mode[preview.mode] + " · rev " + preview.revision +
+        (preview.beat == null ? " · preparing" : " · beat " + preview.beat));
+      $("#activeRender strong").textContent = text.join(" / ");
+      $("#activeRender span").textContent = active ? elapsed(active.seconds) : "";
     }
     $("#noActivity").hidden = busy || activity.length > 0;
     const signature = JSON.stringify(activity);
@@ -114,7 +118,7 @@
     $("#requests").replaceChildren(...activity.map(item => {
       const row = node("li");
       const code = node("span", item.status, item.status < 400 ? "ok" : "bad");
-      const method = ["/session", "/render", "/instruments/load", "/studio/edit"].includes(item.operation) ? "POST" : "GET";
+      const method = ["/session", "/render", "/instruments/load", "/studio/edit", "/studio/stream", "/studio/analyze"].includes(item.operation) ? "POST" : "GET";
       row.append(node("time", item.time), node("code", method + " " + item.operation), code,
         node("span", item.duration_ms >= 1000 ? elapsed(item.duration_ms / 1000) : item.duration_ms + " ms"));
       return row;
