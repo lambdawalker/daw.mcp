@@ -5,6 +5,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 from pedalboard import VST3Plugin
@@ -138,7 +139,12 @@ def open_instrument(spec: Instrument, *, capture: bool = False) -> VST3Plugin:
     if spec.preset:
         plugin.load_preset(spec.preset)
     if spec.state and (not capture or Path(spec.state).exists()):
-        state = Path(spec.state).read_bytes()
+        path = Path(spec.state)
+        if spec._configured and path.resolve() != path.absolute():
+            raise ValueError("Invalid configured state location")
+        state = path.read_bytes()
+        if spec._configured and sha256(state).hexdigest() != spec._configured.digest:
+            raise ValueError("Saved plugin state is damaged")
         if not state:
             raise ValueError("Empty plugin state")
         plugin.raw_state = state

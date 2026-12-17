@@ -21,7 +21,7 @@ class WorkerUnavailable(Exception):
 
 def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> None:
     os.environ.pop("DAW_API_TOKEN", None)
-    from daw.render.engine import AudioEngine, InstrumentUnavailable
+    from daw.render.engine import AudioEngine, InstrumentUnavailable, Slot
 
     def reply(status: int, data: object) -> None:
         pipe.send_bytes(json.dumps([status, data], allow_nan=False).encode())
@@ -44,18 +44,22 @@ def _serve(pipe: Connection, settings: Settings, inspect_alias: str | None) -> N
             reply(200, engine.catalog())
             continue
         try:
-            if len(request) == 4:
+            if len(request) == 5:
                 # The pool already validated the entire score. Keep native state,
                 # reset and synthesis on this same process's main thread.
                 import numpy as np
 
-                alias, messages, values, frames = request
-                slot = engine.slots[alias]
+                alias, messages, values, frames, fresh = request
+                slot = (
+                    Slot.load(engine.settings.instruments[alias], engine.settings.sample_rate)
+                    if fresh
+                    else engine.slots[alias]
+                )
                 slot.reset()
                 audio = slot.synthesize(messages, values, frames, engine.settings.sample_rate)
                 reply(200, None)
                 pipe.send_bytes(memoryview(np.ascontiguousarray(audio, dtype=np.float32)).cast("B"))
-                del audio
+                del audio, slot
                 continue
             wav, metrics = engine.render(*request)
         except InvalidRender as exc:
@@ -120,7 +124,7 @@ class RenderWorker:
                 self.close()
                 raise WorkerUnavailable from exc
 
-    def synthesize(self, alias, messages, values, frames, deadline):
+    def synthesize(self, alias, messages, values, frames, deadline, *, fresh=False):
         """Return one stereo float32 route, with no per-worker limiting or quantization."""
         import numpy as np
 
@@ -130,7 +134,7 @@ class RenderWorker:
             try:
                 if monotonic() >= deadline:
                     raise TimeoutError("Render timed out")
-                self._pipe.send((alias, messages, values, frames))
+                self._pipe.send((alias, messages, values, frames, fresh))
                 status, _ = self._receive(max(0, deadline - monotonic()))
                 if status != 200:
                     raise WorkerUnavailable

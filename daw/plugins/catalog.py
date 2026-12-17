@@ -123,13 +123,24 @@ class PluginCatalog:
         total = 0
         for plugin, stamp in entries:
             item = _describe(plugin, stamp, library, failures)
+            spec = settings.instruments.get(plugin.alias)
+            if spec and spec._configured:
+                item.update(spec._configured.public())
+                item["kind"], item["kind_source"] = "instrument", "configured"
             if not item["name"] or (status and item["status"] != status):
                 continue
             if kind and item["kind"] != kind:
                 continue
             if words:
                 text = " ".join(
-                    (item["name"], item["developer"], item["description"], *item["categories"])
+                    (
+                        item["name"],
+                        item["developer"],
+                        item["description"],
+                        item["alias"] or "",
+                        *(a["name"] for a in item.get("articulations", [])),
+                        *item["categories"],
+                    )
                 ).casefold()
                 if not all(word in text for word in words):
                     continue

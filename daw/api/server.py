@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import yaml
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
@@ -30,7 +30,7 @@ from daw.host.status import ActivityLog, HostStatus
 from daw.plugins.catalog import LibrarySnapshot, PluginCatalog
 from daw.render.midi import InvalidRender
 from daw.render.pool import RenderPool
-from daw.render.requests import LoadSelection, RenderOptions
+from daw.render.requests import Audition, LoadSelection, RenderOptions
 from daw.render.worker import WorkerUnavailable
 from daw.studio.store import Studio
 
@@ -224,6 +224,39 @@ async def instruments(request: Request):
     if not worker.alive:
         return {alias: {"loaded": False, "parameters": {}} for alias in worker.catalog}
     return worker.catalog
+
+
+async def audition_wav(render, *args):
+    try:
+        wav, metrics = await asyncio.to_thread(render, *args)
+    except InvalidRender as exc:
+        raise HTTPException(422, str(exc)) from None
+    except TimeoutError:
+        raise HTTPException(504, "Audition timed out") from None
+    except WorkerUnavailable:
+        raise HTTPException(503, "Instrument unavailable. Check the patch and license.") from None
+    return Response(
+        wav,
+        media_type="audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Audio-Metrics": json.dumps(metrics, allow_nan=False),
+        },
+    )
+
+
+@render_api.post("/instruments/audition", dependencies=[Depends(admit)])
+async def audition(request: Request):
+    if (
+        request.query_params
+        or request.headers.get("content-type", "").split(";")[0] != "application/json"
+    ):
+        raise HTTPException(400, "Send the audition as JSON")
+    try:
+        note = Audition.model_validate(json_object((await bounded_body(request, 2048)).decode()))
+    except (ValueError, RecursionError):
+        raise HTTPException(422, "Choose an enabled alias and a valid MIDI note") from None
+    return await audition_wav(note.render, request.app.state.worker)
 
 
 async def load_instruments(state, aliases):

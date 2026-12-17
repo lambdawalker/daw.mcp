@@ -113,7 +113,14 @@ def read_config(path: Path = CONFIG_FILE) -> Settings:
     else:
         raise OSError("Configuration changed while reading")
     settings = HostSettings.model_validate(load_yaml(host) if host is not None else {})
-    snapshot = Settings(**settings.model_dump(), **library.model_dump())
+    snapshot = Settings(
+        **settings.model_dump(), **library.model_dump(exclude={"configured_instruments"})
+    )
+    # Resolve only against enabled base plugins. Disabling a base revokes every
+    # derived sound without losing it or allowing chains of preset aliases.
+    for alias, preset in library.configured_instruments.items():
+        if base := library.instruments.get(preset.source):
+            snapshot.instruments[alias] = preset.resolve(base, library_path)
     snapshot._source_stamp = before
     return snapshot
 

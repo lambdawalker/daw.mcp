@@ -1,7 +1,9 @@
 """Strict routing and render requests from clients."""
 
+import io
 from typing import Annotated, Literal, Self
 
+import mido
 from pydantic import Field, model_validator
 
 from daw.schema import MAX_INSTRUMENTS, Alias, GainDb, Pan, Parameters, StrictModel
@@ -13,6 +15,30 @@ TrackKey = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,2})$")]
 
 class LoadSelection(StrictModel):
     aliases: list[Alias] = Field(min_length=1, max_length=MAX_INSTRUMENTS)
+
+
+class Audition(StrictModel):
+    alias: Alias
+    note: int = Field(ge=0, le=127)
+    velocity: int = Field(default=96, ge=1, le=127)
+    channel: Channel = 0
+    duration_ms: int = Field(default=400, ge=30, le=3000)
+
+    def render(self, pool):
+        # At the default 120 BPM, 500 ticks per beat gives one tick per ms.
+        song = mido.MidiFile(type=0, ticks_per_beat=500)
+        track = song.add_track()
+        track.append(
+            mido.Message("note_on", channel=self.channel, note=self.note, velocity=self.velocity)
+        )
+        track.append(
+            mido.Message(
+                "note_off", channel=self.channel, note=self.note, velocity=0, time=self.duration_ms
+            )
+        )
+        data = io.BytesIO()
+        song.save(file=data)
+        return pool.render(data.getvalue(), RenderOptions(instrument_id=self.alias))
 
 
 class Part(StrictModel):
