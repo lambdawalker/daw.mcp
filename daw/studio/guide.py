@@ -87,4 +87,12 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
    Compare the same range before and after an edit. Report silence, levels and timing
    as measurements. Only claim to hear an excerpt if your model actually received it.
    A clean peak level alone cannot establish musical quality.
+
+For a Studio limit error (422), inspect limits.max_parts and limits.max_events
+or StudioError.limits in Python. Each exceeded setting reports configured and
+required counts. Ask the host to review the failed request in Server → Render
+activity or change Settings → MIDI input. Retry after checking GET /limits.
+For a partial audition, a WAV stem or shorter range can reduce both counts.
+Live previews count all tracks and events loaded, even for a short range.
+Use track or tracks to preview only selected parts. Preserve the original song.
 """

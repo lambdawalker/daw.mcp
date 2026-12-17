@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 from playwright.sync_api import expect
 
 from daw.api import server
-from daw.config.models import Settings
+from daw.config.files import read_config
+from daw.config.store import SettingsStore
 from daw.host.status import HostStatus
 from daw.studio.store import Studio
 from tests.browser_selection import BrowserTest, catalog
@@ -25,10 +26,12 @@ class StudioBrowserTest(BrowserTest):
     def make_library(cls):
         secret = secrets.token_urlsafe(32)
         cls.enterClassContext(patch.dict(os.environ, DAW_API_TOKEN=secret))
+        folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.store = SettingsStore(folder / "config.yaml")
+        cls.store.path.write_text("sample_rate: 16000\n")
+        cls.enterClassContext(patch.object(server, "CONFIG_FILE", cls.store.path))
         cls.enterClassContext(
-            patch.object(
-                server, "read_config", return_value=Settings(instruments={}, sample_rate=16000)
-            )
+            patch.object(server, "read_config", lambda: read_config(cls.store.path))
         )
         monitor = HostStatus()
         monitor.address = "http://192.168.1.23:8765"
@@ -161,6 +164,41 @@ class StudioBrowserTest(BrowserTest):
         doc = self.host.studio.get(True, self.host.studio.listing(True)[0]["id"])
         self.assertEqual(len(doc["song"]["tracks"][0]["clips"][0]["notes"]), 2)
         self.assertGreater(doc["assets"][0]["seconds"], 0.1)
+
+    def test_review_limits_and_retry_without_restarting(self):
+        page = self.page
+        self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
+        self.store.path.write_text("sample_rate: 16000\nmax_parts: 2\nmax_events: 100\n")
+        page.locator("#stDemo").click()
+        page.locator("#stShare").click()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stShare")).to_have_text("Shared with AI")
+        page.locator("#stPlay").click()
+        expect(page.locator("#stNotice")).to_contain_text("Maximum parts from 2 to at least 5")
+        page.locator("#stReviewLimits").click()
+        expect(page.locator("#requiredLimits")).to_contain_text("5 parts")
+        expect(page.locator("#max_parts")).to_have_value("2")
+        expect(page.locator("#saveSettings")).to_be_disabled()
+        page.locator("#max_events").fill("4000")
+        page.locator("#max_duration_seconds").fill("300")
+        page.locator("#toServer").click()
+        doc = self.ai.get("/studio/projects").json()["projects"][0]
+        url = "/studio/projects/" + doc["id"] + "/render"
+        response = self.ai.post(url, json={"revision": doc["revision"]})
+        self.assertEqual(response.status_code, 422)
+        page.locator("#requests .review-limits").first.click()
+        page.locator("#useRequiredLimits").click()
+        expect(page.locator("#max_parts")).to_have_value("5")
+        expect(page.locator("#max_events")).to_have_value("4000")
+        expect(page.locator("#max_duration_seconds")).to_have_value("300")
+        self.assertEqual(self.store.read().max_parts, 2)
+        page.locator("#saveSettings").click()
+        expect(page.locator("#settingsMessage")).to_contain_text("Settings saved")
+        self.assertEqual(self.store.read().max_parts, 5)
+        page.locator("#toStudio").click()
+        page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
+        page.locator("#stStop").click()
 
     def test_export_uses_current_host_settings_after_playback(self):
         page = self.page

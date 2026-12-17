@@ -9,7 +9,7 @@
   let noticeTimer, lastRows, lastActivity;
   const elapsed = n => n >= 60 ? Math.floor(n / 60) + "m " + Math.floor(n % 60) + "s" : n.toFixed(1) + "s";
 
-  function show(id) {
+  function show(id, limits) {
     for (const tab of document.querySelectorAll(".host-tabs button")) {
       const active = tab.id === id;
       $("#" + tab.getAttribute("aria-controls")).hidden = !active;
@@ -17,8 +17,9 @@
     }
     document.title = { toServer: "Render server", toStudio: "Studio", toLibrary: "Plugin library", toSettings: "Render settings" }[id] + " · daw.mcp";
     document.dispatchEvent(new CustomEvent("host-view", { detail: id }));
-    if (id === "toSettings") renderSettings.open();
+    if (id === "toSettings") renderSettings.open(limits);
   }
+  document.addEventListener("studio-limits", event => show("toSettings", event.detail));
   for (const tab of document.querySelectorAll(".host-tabs button")) tab.onclick = () => show(tab.id);
   $("#choosePlugins").onclick = () => show("toLibrary");
 
@@ -118,9 +119,16 @@
     $("#requests").replaceChildren(...activity.map(item => {
       const row = node("li");
       const code = node("span", item.status, item.status < 400 ? "ok" : "bad");
-      const method = ["/session", "/render", "/instruments/load", "/studio/edit", "/studio/stream", "/studio/analyze"].includes(item.operation) ? "POST" : "GET";
+      const post = ["/session", "/render", "/instruments/load", "/studio/edit",
+        "/studio/render", "/studio/stream", "/studio/analyze"];
+      const method = item.operation === "/studio/listen" ? "WS" : post.includes(item.operation) ? "POST" : "GET";
       row.append(node("time", item.time), node("code", method + " " + item.operation), code,
         node("span", item.duration_ms >= 1000 ? elapsed(item.duration_ms / 1000) : item.duration_ms + " ms"));
+      if (item.limits) {
+        const review = node("button", "Review limits", "review-limits");
+        review.onclick = () => show("toSettings", item.limits);
+        row.append(review);
+      }
       return row;
     }));
   }

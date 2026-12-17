@@ -21,7 +21,7 @@ function setButton(text, pressed) {
   $("stPanic").hidden = !pressed;
 }
 
-export function disconnect(message="") {
+export function disconnect(message="", limits=null) {
   const rt = session;
   if (!rt) return;
   session = null;
@@ -34,7 +34,7 @@ export function disconnect(message="") {
   s.liveInstruments = {};
   rt.end();
   if(s.doc)emit("select",false);
-  if (message) notice(message, true);
+  if (message) notice(message, true, limits);
 }
 
 function listen(rt, keyboard, devices) {
@@ -149,7 +149,7 @@ async function connect(options, callbacks) {
           s.liveInstruments[event.alias] = {loaded:true,parameters:event.parameters};
           if(track()?.instrument==="vst:"+event.alias) emit("select",false);
         }
-        else if (event.type==="error") disconnect(event.detail);
+        else if (event.type==="error") disconnect(event.detail, event.limits);
       } catch(e) { disconnect(e.message); }
     };
     stream.postMessage({

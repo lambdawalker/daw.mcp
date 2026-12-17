@@ -349,6 +349,14 @@ export function bindTransport(){
     else tone(pitch);
   });
   on("seek",seek);
+  on("configuration",()=>{
+    // A render may have already picked up saved limits before the next poll.
+    // Discard stale caches without canceling a single in-flight WAV. The host
+    // checks the live device's own configuration revision independently.
+    cache=null;
+    live.reset();
+    if(s.live)pause();
+  });
   on("invalidate",doc=>{
     cache=null;
     if(rt.active()){

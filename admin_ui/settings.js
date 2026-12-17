@@ -6,6 +6,21 @@ const renderSettings = (() => {
   const master = new Set(["ceiling_db", "limiter_release_ms"]);
   const positive = new Set(["max_duration_seconds", "render_timeout_seconds", "limiter_release_ms"]);
   let saved, busy = false, dirty = false;
+  let needed = [];
+
+  function reviewLimits() {
+    const panel = $("#limitReview");
+    panel.hidden = !needed.length;
+    if (panel.hidden) return;
+    $("#requiredLimits").textContent = "This request needs " + needed.map(({field, count}) =>
+      count.toLocaleString() + (field.id === "max_parts" ? " parts" : " MIDI events")).join(" and ") + ".";
+    const missing = needed.some(({field, count}) => !(field.valueAsNumber >= count));
+    const ready = saved && needed.every(({field, count}) => saved.settings[field.id] >= count);
+    $("#useRequiredLimits").hidden = !missing;
+    $("#limitHelp").textContent = missing ? "Raise only the limits below the required values. Changes apply to all projects."
+      : ready ? "Your saved limits already cover this request. Retry it in Studio or with the agent."
+      : "Review your changes, then save and retry the request.";
+  }
 
   function message(text, error = false) {
     const output = $("#settingsMessage");
@@ -82,6 +97,7 @@ const renderSettings = (() => {
     if (invalid) message(invalid.labels[0].firstChild.textContent.trim() + " — " + invalid.validationMessage, true);
     else message(dirty ? "Unsaved changes" : "All changes saved");
     preview();
+    reviewLimits();
     controls();
   }
 
@@ -98,7 +114,10 @@ const renderSettings = (() => {
     try {
       saved = await request("settings", patch && { revision: saved.revision, settings: patch });
       fill(saved.settings);
-      if (patch) message("Settings saved for the next request.");
+      if (patch) {
+        document.dispatchEvent(new CustomEvent("studio-configuration"));
+        message("Settings saved for the next request.");
+      }
     } catch (e) {
       message(e.message, true);
     } finally {
@@ -114,5 +133,20 @@ const renderSettings = (() => {
   };
   $("#resetSettings").onclick = () => fill(saved.defaults);
   $("#reloadSettings").onclick = () => transfer();
-  return { open() { if (!dirty) transfer(); } };
+  $("#useRequiredLimits").onclick = () => {
+    for (const {field, count} of needed) {
+      if (!(field.valueAsNumber >= count)) field.value = count;
+    }
+    update();
+  };
+  return { async open(limits) {
+    needed = [$("#max_parts"), $("#max_events")].map(field => ({
+      field, count: limits?.[field.id]?.required
+    })).filter(({field, count}) => Number.isInteger(count) && count > 0 && count <= Number(field.max));
+    reviewLimits();
+    if (!dirty) await transfer();
+    if (needed.length && !$("#settingsView").hidden) {
+      $("#limitReview").scrollIntoView({block:"center"});
+    }
+  } };
 })();

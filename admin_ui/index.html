@@ -182,16 +182,21 @@
         </section>
         <section class="panel" aria-labelledby="inputHeading">
           <h2 id="inputHeading"><svg><use href="#instrument"/></svg>MIDI input</h2>
+          <div id="limitReview" hidden>
+            <strong id="requiredLimits"></strong>
+            <p id="limitHelp"></p>
+            <button type="button" id="useRequiredLimits">Use required values</button>
+          </div>
           <div class="setting-row">
             <label for="max_midi_bytes">Maximum MIDI size<small id="sizePreview"></small></label>
             <div class="setting-value"><input id="max_midi_bytes" type="number" min="1" max="1048576" required><span>bytes</span></div>
           </div>
           <div class="setting-row">
-            <label for="max_events">Maximum events<small>Across all tracks, up to 150,000 events.</small></label>
+            <label for="max_events">Maximum events<small>Each note counts twice, plus MIDI controls. Up to 150,000 events.</small></label>
             <div class="setting-value"><input id="max_events" type="number" min="1" max="150000" required></div>
           </div>
           <div class="setting-row">
-            <label for="max_parts">Maximum parts<small>Up to 64 routes per render or tracks per real-time session.</small></label>
+            <label for="max_parts">Maximum parts<small>One per included track or MIDI route. Real time counts all loaded tracks. Up to 64.</small></label>
             <div class="setting-value"><input id="max_parts" type="number" min="1" max="64" required></div>
           </div>
         </section>

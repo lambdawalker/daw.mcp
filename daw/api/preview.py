@@ -15,6 +15,7 @@ from daw.client.audio import Analyzer
 from daw.config.files import config_stamp
 from daw.realtime.preview import PACKET, STRIDE, Preview, Timeline, select, serve_preview
 from daw.realtime.worker import Worker
+from daw.studio.limits import ArrangementLimit, check_live
 from daw.studio.models import ProjectError
 
 IDLE = 30
@@ -55,6 +56,9 @@ class Session:
         self.clock = Timeline(options, song, settings.sample_rate)
         self.check()
         chosen = select(song, options)
+        # Validate the selected tracks here so the agent gets the actual counts
+        # before the child process reduces plugin failures to a generic error.
+        check_live(chosen, settings)
         self.state.monitor.preview(self.mode, options.revision)
 
         # Process creation may copy a large song on Windows. Finish acquiring ownership
@@ -98,6 +102,7 @@ class Session:
             if change:
                 rev, song = change
                 update = select(song, clock.options)
+                check_live(update, self.state.settings)
                 clock.advance_version(rev, song, clock.position / clock.per_beat)
         info = clock.next_packet()
         if info is None:
@@ -223,6 +228,7 @@ async def listen(ws: WebSocket, pid: str, refresh):
         await ws.close(code=1008)
         return
     await ws.accept()
+    started = monotonic()
     try:
         try:
             data = await read_object(ws)
@@ -263,7 +269,11 @@ async def listen(ws: WebSocket, pid: str, refresh):
                 status, detail = 504, "Preview timed out"
             else:
                 status, detail = 422, "Invalid preview or unavailable host"
-            await ws.send_json({"type": "error", "status": status, "detail": detail})
+            error = {"type": "error", "status": status, "detail": detail}
+            if isinstance(exc, ArrangementLimit):
+                error["limits"] = exc.limits
+                session.state.monitor.record("/studio/listen", status, started, exc.limits)
+            await ws.send_json(error)
             await ws.close(code=1008)
     except (WebSocketDisconnect, OSError):
         pass

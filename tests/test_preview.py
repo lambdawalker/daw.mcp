@@ -142,6 +142,27 @@ class PreviewApiTest(PreviewFixture):
         song.tracks[0].mute = True
         return song
 
+    def test_preview_reports_counts_for_selected_tracks_before_loading(self):
+        self.cfg.max_parts = 1
+        self.cfg.max_events = 2
+        expected = {
+            "max_parts": {"configured": 1, "required": 2},
+            "max_events": {"configured": 2, "required": 4},
+        }
+        with patch("daw.api.preview.Worker") as worker:
+            for operation in ("stream", "analyze"):
+                response = self.post(operation, end=0.5)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["limits"], expected)
+            with self.socket() as ws:
+                ws.send_json({"revision": 1})
+                self.assertEqual(ws.receive_json()["limits"], expected)
+                entry = self.state.monitor.snapshot()["activity"][0]
+                self.assertEqual(entry["operation"], "/studio/listen")
+                self.assertEqual(entry["limits"], expected)
+            worker.assert_not_called()
+        self.assertEqual(self.post("analyze", track="lead").status_code, 200)
+
     def test_imported_pcm_and_analysis_are_scoped_to_the_project(self):
         doc = self.api.post(
             self.base + "/audio",
@@ -353,6 +374,18 @@ class ClientTest(PreviewFixture):
             with self.assertRaises(ValueError):
                 api.listen(track="ambiguous")
             self.assertEqual(len(list(api.stream(end=0.25))), 1)
+
+    def test_python_client_keeps_limit_details(self):
+        self.cfg.max_parts = 1
+        studio = connect(self.link)
+        studio.create(**example())
+        for action in (studio.analyze, studio.listen, lambda: next(studio.stream())):
+            with self.assertRaises(StudioError) as error:
+                action()
+            self.assertEqual(error.exception.status, 422)
+            self.assertEqual(
+                error.exception.limits, {"max_parts": {"configured": 1, "required": 2}}
+            )
 
     def test_progressive_delivery_then_unshare_rejects_partial_audio(self):
         api = connect(self.link)

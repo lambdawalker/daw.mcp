@@ -134,6 +134,9 @@ If the client is unavailable use the HTTP API directly.
 6. On HTTP 200 save the audio/wav response as a local WAV and check the JSON
    X-Audio-Metrics header for silence and warnings. Render one request at a time.
    On 429 wait for Retry-After. Correct 413 or 422 inputs before retrying.
+   If a Studio 422 includes limits, tell the host the configured and required
+   values. They can use Server → Render activity → Review limits. Do not
+   remove tracks or MIDI expression to make a song fit without permission.
    Report service errors to the user without including credentials.
 """
 

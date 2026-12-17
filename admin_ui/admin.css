@@ -420,6 +420,7 @@ li + li { margin-top: 8px; }
 #requests li span:last-child { text-align: right; }
 #requests .ok { color: var(--accent); }
 #requests .bad { color: var(--danger); }
+#requests .review-limits { grid-column: 2 / -1; justify-self: start; min-height: 26px; padding: 4px 10px; font-size: 12px; }
 @media (max-width: 960px) {
   .server-grid { grid-template-columns: minmax(0, 1fr); }
   #loadList { max-height: 55dvh; }
@@ -451,6 +452,9 @@ li + li { margin-top: 8px; }
 #settingsFields .panel { padding: 0 22px; }
 #settingsFields h2 { display: flex; align-items: center; gap: 9px; padding: 17px 0; border-bottom: 1px solid var(--line); }
 #settingsFields h2 svg { color: var(--accent); width: 19px; height: 19px; }
+#limitReview { margin-top: 14px; padding: 14px; background: #192e29; border: 1px solid #2c5147; border-radius: 7px; font-size: 14px; color: var(--accent); }
+#limitReview p { margin: 5px 0 0; color: #b2d5cc; font-size: 13px; }
+#limitReview button { margin-top: 10px; font-size: 13px; }
 .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 155px; gap: 16px; align-items: center; padding: 14px 0; }
 .setting-row + .setting-row { border-top: 1px solid #2a2d32; }
 .setting-row label { font-size: 14px; font-weight: 500; }

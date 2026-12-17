@@ -130,6 +130,48 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(response.status_code, code, response.content[:150])
         return response
 
+    def test_limit_feedback_uses_the_requested_mix_and_range(self):
+        self.settings.max_parts = 1
+        self.settings.max_events = 2
+        doc = self.create()
+        result = self.render(code=422)
+        expected = {
+            "max_parts": {"configured": 1, "required": 2},
+            "max_events": {"configured": 2, "required": 4},
+        }
+        self.assertEqual(result.json()["limits"], expected)
+        self.assertIn("Maximum parts from 1 to at least 2", result.json()["detail"])
+        self.assertIn("Maximum events from 2 to at least 4", result.json()["detail"])
+        self.assertIn("Settings", result.json()["detail"])
+        activity = server.app.state.monitor.snapshot()["activity"][0]
+        self.assertEqual(activity["operation"], "/studio/render")
+        self.assertEqual(activity["limits"], expected)
+        self.assertNotIn(doc["id"], str(activity))
+        self.assertNotIn(doc["name"], str(activity))
+        self.render(track="lead")
+        self.render(start=2, end=4)
+        self.settings.max_events = 4
+        self.assertEqual(
+            self.render(code=422).json()["limits"], {"max_parts": expected["max_parts"]}
+        )
+        self.settings.max_parts = 2
+        self.settings.max_events = 2
+        local = self.local.post("/api" + self.url + "/render", json={"revision": 1})
+        self.assertEqual(local.status_code, 422)
+        self.assertEqual(local.json()["limits"], {"max_events": expected["max_events"]})
+        self.edit(1, {"op": "set_track", "track": "bass", "values": {"mute": True}})
+        self.render(2)
+
+    def test_default_part_limit_counts_tracks_before_loading_a_vst(self):
+        tracks = example("vst:synth")["song"]["tracks"]
+        doc = self.create(
+            {"song": {"tracks": [dict(tracks[0], id=f"voice{i}") for i in range(17)]}}
+        )
+        result = self.render(code=422)
+        self.assertEqual(result.json()["limits"], {"max_parts": {"configured": 16, "required": 17}})
+        self.open_plugin.assert_not_called()
+        self.assertEqual(self.ai.get(self.url).json()["revision"], doc["revision"])
+
     def test_host_only_sharing_and_revocation(self):
         self.assertIn("GET /studio", self.ai.get("/ai").text)
         self.assertIn("append_notes", self.ai.get("/studio").text)

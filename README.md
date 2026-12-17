@@ -99,6 +99,12 @@ Open **Settings** in the private dashboard and choose **Save changes**. A runnin
 - **Audio output** sets the sample rate, WAV bit depth, peak ceiling and optional limiter release. A sample rate change releases warm instruments. They reload on demand.
 - **MIDI input** controls the upload size and the number of events and parts. **Saved renders** controls file count and total bytes for JSON responses. A zero value for either storage limit disables new saves and keeps existing files.
 
+If a Studio request exceeds the part or event limit, choose **Review limits** on the Studio message or on the failed request in **Server → Render activity**. In **Settings → MIDI input**, choose **Use required values**, review the host-wide changes and choose **Save changes**. Retry playback or the export. Existing higher values stay intact.
+
+- **Maximum parts** defaults to 16 and supports up to 64. A Studio WAV counts each included track in the requested range, even if several use the same VST. An isolated stem uses one part.
+- **Maximum events** defaults to 60,000 and supports up to 150,000. Studio counts note-on and note-off separately, plus MIDI messages such as expression, pitch bends and sustain. A shorter WAV range may help.
+- **Real time and agent previews** count all loaded tracks and events. A shorter preview alone does not reduce the load. An agent can request selected tracks for a partial preview.
+
 The host stores render settings and parallel loads in `config.yaml`. The independent `instruments.yaml` holds enabled and disabled aliases, plugins, patches, parameters and effects. A fresh checkout can start without either file. Each is created on its first change. The launcher splits an existing combined `config.yaml` automatically before startup, preserving the original in `config.yaml.bak`. It stops if the migration would overwrite a conflicting library or backup. Keep these local files private.
 
 ### Plugin library

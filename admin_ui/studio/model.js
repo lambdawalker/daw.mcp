@@ -19,11 +19,14 @@ export const emit = (name, detail) => document.dispatchEvent(new CustomEvent("st
 export const on = (name, fn) => document.addEventListener("studio-" + name, e => fn(e.detail));
 export const projectUrl = () => "/studio/projects/" + s.doc.id;
 export const versions = doc => doc && doc.id + ":" + doc.revision;
-export const error = e => notice(e.message || String(e), true);
-export function notice(text="", fail=false) {
+export const error = e => notice(e.message || String(e), true, e.limits);
+export function notice(text="", fail=false, limits=null) {
   $("stNotice").hidden = !text;
   $("stNotice").classList.toggle("error", fail);
   $("stNotice").firstElementChild.textContent = text;
+  const review = $("stReviewLimits");
+  review.hidden = !limits;
+  review.onclick = limits ? () => { notice(); emit("limits", limits); } : null;
 }
 export function status(text="Ready") { $("stOperation").textContent = text; }
 
@@ -43,6 +46,7 @@ export async function api(path, payload, binary=false, extra={}) {
     const msg = await res.json().catch(() => ({}));
     const err = new Error(msg.detail || "The host could not complete this operation.");
     err.status = res.status;
+    err.limits = msg.limits;
     throw err;
   }
   return binary ? res : res.json();
@@ -142,7 +146,7 @@ export async function poll() {
     const data=catalog!==s.catalog ? await api("/studio/instruments") : null;
     if (s.writing || s.recording || s.arming || before!==versions(s.doc)) return;
     if (data) {
-      if(s.configRevision!==undefined && s.configRevision!==config_revision)emit("invalidate");
+      if(s.configRevision!==undefined && s.configRevision!==config_revision)emit("configuration");
       s.configRevision=config_revision;
       s.catalog=catalog;
       s.instruments=data.instruments;
