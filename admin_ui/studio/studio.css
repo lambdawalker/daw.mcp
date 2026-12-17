@@ -172,3 +172,15 @@
   #studioView .st-dock-tabs svg { display: none; }
   #studioView .st-tools { min-height: 49px; }
 }
+#stRealtime i { width: 7px; height: 7px; border-radius: 50%; background: #808892; }
+#stRealtime[aria-pressed=true] i { background: var(--accent); box-shadow: 0 0 6px #63e4bf66; }
+#stPanic { color: #ffb5ac; }
+#stPerformance { color: var(--accent); }
+#stPerformance.warning { color: #f4ba6c; }
+#stPerformance:not([hidden]) + #stStats { margin-left: 14px; }
+#stStatus { flex-wrap: wrap; }
+#stStatus span { overflow-wrap: anywhere; }
+@media (max-width: 1250px) {
+  #stPerformance:not([hidden]) + #stStats { display: none; }
+  #stTransport { flex-shrink: 0; }
+}

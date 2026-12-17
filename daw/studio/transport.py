@@ -4,6 +4,8 @@ from threading import Lock
 from time import monotonic
 from typing import Literal
 
+from pydantic import Field
+
 from daw.schema import StrictModel
 from daw.studio.models import Beat, ProjectError, Version
 
@@ -13,10 +15,19 @@ class Command(Version):
     beat: Beat | None = None
 
 
+class LiveStatus(Version):
+    """Anonymous performance counters shared only while AI playback is enabled."""
+
+    frames: Literal[64, 128, 256, 512, 1024]
+    late: int = Field(ge=0)
+    dropouts: int = Field(ge=0)
+
+
 class Monitor(StrictModel):
     enabled: bool
     playing: bool = False
     beat: Beat = 0
+    realtime: LiveStatus | None = None
 
 
 class Transport:
@@ -37,7 +48,7 @@ class Transport:
                 self._command = None
             self._project = pid
             self._expires = monotonic() + 3
-            self._position = status.model_dump()
+            self._position = status.model_dump(exclude_none=True)
             command, self._command = self._command, None
             return {"command": command}
 

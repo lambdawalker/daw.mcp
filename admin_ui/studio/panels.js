@@ -91,7 +91,12 @@ function inspector(){
     row.append(el);
     if(attrs.type==="range"){
       const out=document.createElement("output");
-      el.oninput=()=>out.textContent=el.value;
+      el.oninput=()=>{
+        out.textContent=el.value;
+        if(label==="Level dB")emit("fader",{id:t.id,gain_db:+el.value});
+        if(label==="Pan")emit("fader",{id:t.id,pan:+el.value});
+        if(label==="Master dB")emit("fader",{master_db:+el.value});
+      };
       out.textContent=initial;row.append(out);
     }
     el.onchange=()=>{
@@ -137,7 +142,7 @@ function inspector(){
       hint.textContent=c.audio_id?"Times and fades are in beats.":count(c.notes.length, "note")+" · "+count(c.events.length, "controller event");region.append(hint);
     }
     if(t.instrument.startsWith("vst:")){
-      const alias=t.instrument.slice(4),entry=s.instruments[alias],panel=section("VST parameters");
+      const alias=t.instrument.slice(4),entry=s.liveInstruments?.[alias]??s.instruments[alias],panel=section("VST parameters");
       if(!entry)panel.append("Enable this instrument in Plugin library.");
       else if(!entry.loaded)button(panel,"Load controls",async()=>{
         try{

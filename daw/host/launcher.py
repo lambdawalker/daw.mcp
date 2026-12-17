@@ -70,7 +70,9 @@ class RendererServer(uvicorn.Server):
                 proxy_headers=False,
                 log_config=None,
                 limit_concurrency=16,
-                ws="none",
+                ws="websockets-sansio",
+                ws_max_size=8192,
+                ws_per_message_deflate=False,
             )
             ui = DashboardServer(config)
             task = asyncio.create_task(ui.serve(sockets=[sock]))

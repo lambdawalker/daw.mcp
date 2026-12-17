@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
 from daw import ROOT
+from daw.api import realtime
 from daw.api.server import load_instruments, refresh
 from daw.api.studio import studio_router
 from daw.config.models import HostSettings
@@ -121,7 +122,7 @@ def create_admin(
         response.headers.update(
             {
                 "Cache-Control": "no-store",
-                "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                "Content-Security-Policy": f"default-src 'self'; connect-src 'self' ws://{authority}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
@@ -248,6 +249,7 @@ def create_admin(
         return FileResponse(UI / "plugin_catalog.json", media_type="application/json")
 
     if state is not None:
+        realtime.register(app, state, authority, token, refresh)
         app.include_router(studio_router(state, refresh), prefix="/api")
     app.mount("/studio-ui", StaticFiles(directory=UI / "studio"), name="studio-ui")
     return app

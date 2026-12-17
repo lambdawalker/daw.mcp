@@ -79,7 +79,7 @@ def arrange(song: Song, options: Bounce, settings: Settings) -> Plan:
     return Plan(start, end, frames, parts)
 
 
-def process(audio, track, rate, seconds, start):
+def effects(track, rate, seconds):
     fx = track.fx
     chain = []
     for kind, freq, gain in (
@@ -104,8 +104,13 @@ def process(audio, track, rate, seconds, start):
         chain.append(
             pb.Reverb(room_size=0.65, wet_level=fx.reverb * 0.45, dry_level=1 - fx.reverb * 0.42)
         )
-    if chain:
-        audio = pb.Pedalboard(chain)(audio, rate)
+    return pb.Pedalboard(chain)
+
+
+def process(audio, track, rate, seconds, start):
+    chain = effects(track, rate, seconds)
+    if len(chain):
+        audio = chain(audio, rate)
     if track.automation:
         beats = [p.beat for p in track.automation]
         db = [p.gain_db for p in track.automation]
