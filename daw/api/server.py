@@ -22,6 +22,8 @@ from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from daw.api import ai_session
+from daw.api.body import bounded_body, json_object
+from daw.api.studio import studio_router
 from daw.config.files import CONFIG_FILE, config_stamp, read_config
 from daw.config.models import Settings
 from daw.host.status import ActivityLog, HostStatus
@@ -30,6 +32,7 @@ from daw.render.midi import InvalidRender
 from daw.render.pool import RenderPool
 from daw.render.requests import LoadSelection, RenderOptions
 from daw.render.worker import WorkerUnavailable
+from daw.studio.store import Studio
 
 AIRLOCK = Path(r"C:\MIDIAirlock\renders")
 MAX_CONFIG = 64 * 1024
@@ -45,6 +48,9 @@ async def lifespan(app: FastAPI):
     state = app.state
     state.access = ai_session.AgentAccess(token)
     state.catalog = PluginCatalog()
+    state.studio = Studio(CONFIG_FILE.parent / ".studio")
+    state.media_upload = asyncio.Lock()
+    state.config_revision = 1
     state.monitor = getattr(state, "dashboard", None) or HostStatus()
     state.lock = asyncio.Lock()
     state.invalid = False
@@ -90,6 +96,7 @@ async def refresh(state):
             )
             await asyncio.to_thread(state.worker.configure, settings)
             state.settings = settings
+            state.config_revision += 1
             state.invalid = False
             state.monitor.finish()
     except (ValueError, OSError, EOFError, yaml.YAMLError, WorkerUnavailable):
@@ -250,37 +257,6 @@ async def load(request: Request):
     return await load_instruments(request.app.state, selection.aliases)
 
 
-async def bounded_body(request: Request, limit: int) -> bytearray:
-    length = request.headers.get("content-length")
-    if length is not None:
-        if not re.fullmatch("[0-9]{1,18}", length):
-            raise HTTPException(400, "Invalid content length")
-        if int(length) > limit:
-            raise HTTPException(413, "Request too large")
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > limit:
-            raise HTTPException(413, "Request too large")
-        body.extend(chunk)
-    return body
-
-
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate key")
-        result[key] = value
-    return result
-
-
-def json_object(text: str) -> dict:
-    value = json.loads(text, object_pairs_hook=unique_object)
-    if not isinstance(value, dict):
-        raise ValueError("Expected a JSON object")
-    return value
-
-
 async def multipart(body: bytearray, boundary: bytes, limit: int) -> tuple[bytes, dict]:
     if not re.fullmatch(rb"[a-zA-Z0-9'()+_,./:=?-]{1,70}", boundary):
         raise HTTPException(400, "Invalid multipart boundary")
@@ -410,4 +386,5 @@ async def render(request: Request):
     )
 
 
+render_api.include_router(studio_router())
 app.include_router(render_api)

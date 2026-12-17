@@ -100,9 +100,19 @@ def _absolute(index: int, track: mido.MidiTrack):
         yield tick, index, message
 
 
-def parse_midi(data: bytes, options: RenderOptions, settings: Settings) -> Score:
+def read_smf(data: bytes, settings: Settings) -> mido.MidiFile:
     if not 0 < len(data) <= settings.max_midi_bytes:
         raise InvalidRender("Invalid MIDI size")
+    try:
+        _preflight(data, settings.max_events)
+        return mido.MidiFile(file=io.BytesIO(data), clip=False)
+    except InvalidRender:
+        raise
+    except (EOFError, OSError, ValueError, TypeError, LookupError, OverflowError, struct.error):
+        raise InvalidRender("Malformed MIDI file") from None
+
+
+def parse_midi(data: bytes, options: RenderOptions, settings: Settings) -> Score:
     tail = options.tail_seconds
     if tail is None:
         tail = settings.default_tail_seconds
@@ -111,14 +121,7 @@ def parse_midi(data: bytes, options: RenderOptions, settings: Settings) -> Score
     routes = options.parts()
     if len(routes) > settings.max_parts:
         raise InvalidRender("Part limit exceeded")
-    try:
-        _preflight(data, settings.max_events)
-        midi = mido.MidiFile(file=io.BytesIO(data), clip=False)
-    except InvalidRender:
-        raise
-    except (EOFError, OSError, ValueError, TypeError, LookupError, OverflowError, struct.error):
-        raise InvalidRender("Malformed MIDI file") from None
-
+    midi = read_smf(data, settings)
     if options.tracks and any(int(i) >= len(midi.tracks) for i in options.tracks):
         raise InvalidRender("Track index out of range")
     events: dict[int | None, list[Event]] = {key: [] for key in routes}

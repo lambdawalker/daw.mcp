@@ -112,9 +112,10 @@ class RendererServer(uvicorn.Server):
         app.state.dashboard.address = base
         print(f"Test on the AI computer (no token needed)  {base}/ai", flush=True)
         print(
-            "To start a render session, send only the full URL below to a trusted AI\n"
+            "To start a session, send only the full URL below to a trusted AI\n"
             f"with HTTP access to this host. Use it once within {INVITE_SECONDS // 60} minutes.\n"
-            "The AI can browse scanned plugins and render enabled instruments.\n"
+            "The AI can create and edit shared Studio projects, browse scanned plugins\n"
+            "and render enabled instruments.\n"
             "Keep DAW_API_TOKEN private.\n"
             f"{base}{app.state.access.invite()}",
             flush=True,

@@ -138,7 +138,13 @@ class ActivityLog:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] not in {
+        operation = scope.get("path", "")
+        if operation == "/studio" or operation.startswith("/studio/"):
+            # Never display client-provided identifiers, paths or project names.
+            operation = "/studio/" + ("edit" if scope.get("method") == "POST" else "read")
+        if scope["type"] != "http" or operation not in {
+            "/studio/edit",
+            "/studio/read",
             "/session",
             "/health",
             "/limits",
@@ -161,4 +167,4 @@ class ActivityLog:
             await self.app(scope, receive, observe)
         finally:
             if code != 401:
-                scope["app"].state.monitor.record(scope["path"], code, started)
+                scope["app"].state.monitor.record(operation, code, started)

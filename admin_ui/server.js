@@ -15,7 +15,8 @@
       $("#" + tab.getAttribute("aria-controls")).hidden = !active;
       tab.setAttribute("aria-pressed", active);
     }
-    document.title = { toServer: "Render server", toLibrary: "Plugin library", toSettings: "Render settings" }[id] + " · daw.mcp";
+    document.title = { toServer: "Render server", toStudio: "Studio", toLibrary: "Plugin library", toSettings: "Render settings" }[id] + " · daw.mcp";
+    document.dispatchEvent(new CustomEvent("host-view", { detail: id }));
     if (id === "toSettings") renderSettings.open();
   }
   for (const tab of document.querySelectorAll(".host-tabs button")) tab.onclick = () => show(tab.id);
@@ -113,7 +114,7 @@
     $("#requests").replaceChildren(...activity.map(item => {
       const row = node("li");
       const code = node("span", item.status, item.status < 400 ? "ok" : "bad");
-      const method = ["/session", "/render", "/instruments/load"].includes(item.operation) ? "POST" : "GET";
+      const method = ["/session", "/render", "/instruments/load", "/studio/edit"].includes(item.operation) ? "POST" : "GET";
       row.append(node("time", item.time), node("code", method + " " + item.operation), code,
         node("span", item.duration_ms >= 1000 ? elapsed(item.duration_ms / 1000) : item.duration_ms + " ms"));
       return row;

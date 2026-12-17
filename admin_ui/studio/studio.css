@@ -1,0 +1,174 @@
+/* Studio uses the full viewport. Scroll the timeline, editor and channel strip separately. */
+#studioView {
+  --rack: #191c21; --pad: #20242a; --edge: #32373e; --label: #aab5c1; --heads: 210px;
+  --row: 64px; --ruler: 46px; --dock: clamp(226px, 31vh, 390px);
+  font-size: 13px; background: var(--bg); min-height: calc(100dvh - 63px);
+  color: #e2e7eb; font-variant-numeric: tabular-nums; color-scheme: dark;
+}
+#studioView * { scrollbar-width: thin; scrollbar-color: #434a53 #15181c; }
+#studioView button, #studioView input, #studioView select {
+  font: inherit; height: 30px; border-radius: 5px; padding: 0 9px; min-width: 0;
+}
+#studioView button { flex-shrink: 0; gap: 6px; }
+#studioView svg { width: 16px; height: 16px; }
+#studioView button[aria-pressed=true] { color: var(--accent); background: #214339; border-color: #417965; }
+#studioView input[type=range] { accent-color: var(--accent); padding: 0; height: 16px; width: 94px; cursor: pointer; }
+#studioView input[type=number] { appearance: textfield; }
+#studioView input::-webkit-inner-spin-button { appearance: none; }
+#studioView button:disabled { opacity: .42; }
+#studioView label { color: var(--label); display: flex; align-items: center; gap: 7px; }
+#studioView input, #studioView select { color: #edf2f6; }
+#studioView small, #studioView output { font-size: 12px; color: var(--label); }
+.st-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.st-flex { flex: 1; }
+.st-sep { height: 21px; width: 1px; background: var(--edge); margin: 0 6px; }
+#stProjectBar { padding: 9px 18px; background: #1c1f24; border-bottom: 1px solid var(--edge); }
+#stProjectBar .st-emblem { color: var(--accent); width: 20px; height: 20px; }
+#studioView #stProjects { max-width: min(26vw,330px); background: transparent; border: 0; font-size: 15px; font-weight: 630; }
+#stProjects option { background: #242930; }
+#studioView button.st-icon, #studioView .st-tools button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+#studioView button.st-icon:hover, #studioView .st-tools button:not(:disabled):hover { background: #303842; }
+#stSaved, #stSelection { color: var(--label); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#stSaved { margin-left: 6px; }
+#stNotice { padding: 7px 18px; color: #b6ecdc; background: #15372f; }
+#stNotice.error { background: #41292b; color: #ffbbb4; }
+#stNotice span { flex: 1; overflow-wrap: anywhere; }
+#studioView #stNotice button { height: 25px; background: transparent; border: 0; }
+#stWelcome { display: grid; justify-items: center; gap: 16px; text-align: center; padding: clamp(50px,12vh,140px) 18px; }
+#stWelcome h1 { font-size: 32px; margin: 5px 0 0; }
+#stWelcome p { max-width: 425px; font-size: 15px; }
+#studioView #stWelcome button { height: 39px; padding: 0 16px; }
+#stWelcome .st-row { margin: 12px 0; flex-wrap: wrap; justify-content: center; }
+.st-illustration { width: min(340px,93%); padding: 8px 0; display: grid; gap: 5px; position: relative; background: repeating-linear-gradient(90deg,#252a31 0 1px, transparent 1px 34px); }
+.st-illustration::after { content: ''; position: absolute; inset: 0 auto 0 60%; border-left: 2px solid var(--accent); box-shadow: 0 0 14px #63e4bf99; }
+.st-illustration i { width: 47%; height: 26px; border-radius: 4px; background: repeating-linear-gradient(100deg,#0002 0 1px,transparent 1px 4px),#54cba8; margin-left: 10%; }
+.st-illustration i:nth-child(2) { width: 38%; background-color: #a795ff; margin-left: 52%; }
+.st-illustration i:nth-child(3) { width: 46%; background-color: #e4955a; margin-left: 26%; }
+.st-illustration i:nth-child(4) { width: 22%; background-color: #61b9f4; margin-left: 62%; }
+#stWorkspace { height: max(740px, calc(100dvh - 112px)); display: flex; flex-direction: column; }
+#stTransport { background: #16191e; border-bottom: 1px solid var(--edge); min-height: 74px; padding: 10px 18px; gap: 16px; flex-wrap: wrap; }
+#studioView .st-buttons { gap: 4px; }
+#studioView .st-buttons button { height: 36px; width: 38px; }
+#studioView .st-buttons svg { width: 18px; height: 18px; }
+#studioView #stRec { color: #ff777e; }
+#studioView #stRec.recording { background: #c83d52; color: white; border-color: #ff8894; }
+#stTransport label input { width: 58px; text-align: center; }
+.st-display { display: flex; align-items: center; background: #0d1216; border: 1px solid #2d353d; border-radius: 6px; height: 52px; }
+.st-display > * { text-align: center; padding: 0 15px; }
+#studioView .st-display label { display: grid; justify-items: center; gap: 0; border-left: 1px solid var(--edge); padding: 0 9px; }
+.st-display strong, #studioView .st-display input, #studioView .st-display select { font: 600 17px/22px Consolas,monospace; background: transparent; border: none; height: 22px; text-align: center; padding: 0; }
+.st-display strong { color: var(--accent); font-size: 20px; letter-spacing: 1px; }
+#studioView .st-display small { display: block; line-height: 16px; font-size: 11px; letter-spacing: .6px; }
+#stMeter option { background: var(--panel); }
+.st-master { text-transform: uppercase; letter-spacing: .8px; font-size: 10px; color: var(--label); }
+.st-master .st-row { justify-content: space-between; margin-bottom: 5px; }
+.st-body { display: flex; min-height: 0; flex: 1; }
+.st-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.st-tools, .st-dock-tabs { background: var(--rack); padding: 5px 10px; border-bottom: 1px solid var(--edge); min-height: 43px; gap: 2px; overflow-x: auto; flex: none; }
+.st-tools label { margin: 0 7px; font-size: 12px; }
+.st-tools small { margin-right: 5px; white-space: nowrap; }
+.st-arrange { min-height: 0; flex: 1; display: flex; position: relative; }
+.st-scroll { overflow: auto; min-width: 0; flex: 1; overscroll-behavior: contain; position: relative; }
+.st-scroll canvas { display: block; position: sticky; top: 0; left: 0; touch-action: none; }
+.st-scroll canvas:focus-visible { outline: none; }
+#stHeaders { width: var(--heads); overflow: hidden; display: flex; flex-direction: column; border-right: 1px solid var(--edge); }
+.st-legend { height: var(--ruler); flex: none; background: var(--rack); font-size: 11px; letter-spacing: .6px; text-transform: uppercase; padding: 0 13px; border-bottom: 1px solid var(--edge); }
+.st-legend small { margin-left: auto; font-size: 10px !important; }
+#stCount { color: var(--accent); }
+#stTrackList { overflow: hidden; min-height: 0; flex: 1; }
+.st-track { height: var(--row); padding: 8px 10px 7px 12px; border-left: 4px solid var(--color); background: var(--rack); border-bottom: 1px solid var(--edge); display: grid; gap: 3px; cursor: pointer; }
+.st-track.current { background: #2a313a; }
+.st-track strong { font-weight: 600; color: var(--color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#studioView .st-track small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+#studioView .st-track input { width: 70px; accent-color: var(--color); }
+#studioView .st-ms { width: 22px; height: 21px; padding: 0; font-size: 11px; border-radius: 4px; font-weight: 650; }
+#studioView .st-ms.mute[aria-pressed=true] { background: #ff9996; border-color: #ff9996; color: #412227; }
+#studioView .st-ms.solo[aria-pressed=true] { background: #f4c96c; border-color: #f4c96c; color: #43291a; }
+#stEmpty { position: absolute; left: var(--heads); right: 0; text-align: center; top: 42%; pointer-events: none; }
+#stEmpty button { pointer-events: auto; }
+#stEmpty p { margin-top: 8px; }
+.st-dock-tabs { border-top: 1px solid var(--edge); padding: 0 14px; gap: 18px; min-height: 40px; }
+#studioView .st-dock-tabs button { border-radius: 0; height: 39px; padding: 0 3px; background: none; color: var(--label); border: 0; border-bottom: 2px solid transparent; }
+#studioView .st-dock-tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+#stPiano, #stMix, #stHistory { height: var(--dock); flex: none; }
+#stPiano { display: flex; flex-direction: column; }
+#stRollHint { margin: auto; padding: 18px; text-align: center; }
+#stNotes output { width: 24px; }
+#stHistory { padding: 4px 22px; overflow: auto; }
+#stHistory > div { padding: 9px 0; border-bottom: 1px solid var(--edge); }
+#stHistory > div.current { color: var(--accent); }
+#stHistory strong { width: 60px; }
+#stMix { overflow: auto; display: flex; background: #14171b; }
+.st-strip { min-width: 122px; width: 15%; text-align: center; border-right: 1px solid var(--edge); border-top: 3px solid var(--color); padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.st-strip strong { color: var(--color); width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-strip.current { background: #232930; }
+.st-strip.master { margin-left: auto; border-left: 1px solid var(--edge); background: var(--rack); position: sticky; right: 0; }
+#studioView .st-strip input { accent-color: var(--color); }
+#studioView .st-strip input.fader { writing-mode: vertical-lr; direction: rtl; width: 24px; height: auto; flex: 1; min-height: 62px; }
+#stInspector { flex: none; width: clamp(248px,21vw,330px); background: var(--rack); border-left: 1px solid var(--edge); overflow: auto; }
+#stInspector > section { padding: 13px 15px; border-bottom: 1px solid var(--edge); }
+#stInspector h3 { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #c4ccd7; margin: 0 0 12px; }
+#stInspector label { font-size: 12px; justify-content: space-between; margin: 7px 0; }
+#stInspector label > * { width: 58%; }
+#stInspector input[type=range] { flex: 1; width: 40%; }
+#stInspector output { width: 47px; text-align: right; color: #dbe1ec; }
+#stInspector h3 i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--color); }
+#stInspector input[type=color] { padding: 1px; width: 32px; }
+#stInspector .st-point { margin-top: 6px; }
+#stInspector .st-point button { padding: 0 6px; height: 24px; font-size: 12px; }
+#stInspector .st-point input { min-width: 0; width: 62px; }
+#stInspector .st-point .jump { flex: 1; overflow: hidden; text-overflow: ellipsis; justify-content: flex-start; }
+#stInspector p { font-size: 12px; }
+#stStatus { border-top: 1px solid var(--edge); padding: 0 14px; min-height: 28px; color: var(--label); font-size: 12px; background: #191c20; }
+#stOperation { color: var(--accent); }
+#stDialog label { justify-content: space-between; margin: 14px 0 0; }
+#stDialog label > * { width: 62%; }
+#stDialogActions { margin-top: 24px; justify-content: flex-end; }
+#stDialogBody p { line-height: 1.65; }
+#stDialog .danger { margin-right: auto; }
+@media (max-width: 1120px) {
+  #studioView { --heads: 175px; }
+  .st-tools small, #stSaved { display: none; }
+  #stTransport { gap: 9px; }
+  #studioView .st-master { display: none; }
+}
+@media (max-width: 920px) {
+  .st-body { position: relative; }
+  #stInspector { position: absolute; top: 43px; bottom: 0; right: 0; z-index: 3; box-shadow: -5px 5px 20px #0005; }
+  #stProjectBar { flex-wrap: wrap; }
+  #stTransport { padding: 8px; }
+  #stWorkspace { height: max(840px,calc(100dvh - 120px)); }
+}
+@media (max-width: 700px) {
+  #studioView { --heads: 130px; --dock: 247px; }
+  .host-tabs { gap: 12px; overflow-x: auto; }
+  .host-tabs button { font-size: 13px; }
+  #studioView #stProjects { max-width: 40%; }
+  #stProjectBar { padding: 8px; gap: 4px; }
+  #stProjectBar .st-flex, #stProjectBar .st-sep, #stSelection, .st-legend small, #stMaster, #stTrackList .st-index { display: none; }
+  #stTransport { justify-content: center; }
+  .st-track { padding: 6px; font-size: 12px; }
+  .st-track > div { gap: 3px; }
+  #studioView .st-track input { width: 36px; }
+  #stStatus { font-size: 10px; }
+  .st-dock-tabs { gap: 10px; }
+  #studioView .st-dock-tabs button { font-size: 12px; }
+  #stWorkspace { height: max(885px,calc(100dvh - 140px)); }
+}
+
+#studioView #stMeter { width: 64px; }
+#studioView #stSnap { width: 75px; }
+#studioView #stProjects { width: auto; min-width: 110px; }
+#stTrackList { padding-bottom: 12px; }
+#studioView #stLive { font-size: 12px; border: 1px solid #424a53; border-radius: 5px; padding: 0 9px; height: 26px; }
+#studioView #stLive[aria-pressed=true] { background: #1e4037; border-color: #467b6d; }
+#stInspector label { overflow-wrap: anywhere; }
+#stInspector .st-point { flex-wrap: wrap; }
+#stInspector .st-point button.jump { min-width: 48px; }
+#studioView #stDialog input[type=checkbox] { width: 18px; accent-color: var(--accent); }
+#stDialogBody .st-monitor { justify-content: flex-start; }
+@media (max-width: 700px) {
+  #studioView .st-dock-tabs { gap: 9px; padding: 0 7px; }
+  #studioView .st-dock-tabs svg { display: none; }
+  #studioView .st-tools { min-height: 49px; }
+}

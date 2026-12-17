@@ -1,0 +1,110 @@
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="s-play" viewBox="0 0 24 24"><path d="M6 4 20 12 6 20Z" fill="currentColor"/></symbol>
+  <symbol id="s-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+  <symbol id="s-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1" fill="currentColor"/></symbol>
+  <symbol id="s-home" viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7Z" fill="currentColor"/></symbol>
+  <symbol id="s-loop" viewBox="0 0 24 24"><path d="m16 2 4 4-4 4M20 6H7q-4 0-4 5m5 11-4-4 4-4m-4 4h13q4 0 4-5"/></symbol>
+  <symbol id="s-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="currentColor"/></symbol>
+  <symbol id="s-undo" viewBox="0 0 24 24"><path d="M3 10h11a6 6 0 0 1 0 12H8M9 4l-6 6 6 6" transform="translate(0 -2)"/></symbol>
+  <symbol id="s-redo" viewBox="0 0 24 24"><path d="M3 10h11a6 6 0 0 1 0 12H8M9 4l-6 6 6 6" transform="translate(24 -2) scale(-1 1)"/></symbol>
+  <symbol id="s-share" viewBox="0 0 24 24"><circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 11 7-5M8 13l7 5"/></symbol>
+  <symbol id="s-mix" viewBox="0 0 24 24"><path d="M4 3v4m0 4v10m8-18v12m0 4v2m8-18v6m0 4v8M1 9h6m2 8h6m2-6h6"/></symbol>
+  <symbol id="s-arrange" viewBox="0 0 24 24"><path d="M3 4h10v4H3zM7 10h14v4H7zM3 16h12v4H3z"/></symbol>
+  <symbol id="s-pen" viewBox="0 0 24 24"><path d="m4 16 12-12 4 4L8 20H4zm10-10 4 4"/></symbol>
+  <symbol id="s-split" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8 8l13 12M8 16 21 4"/></symbol>
+  <symbol id="s-bin" viewBox="0 0 24 24"><path d="M3 6h18m-12 0V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="s-in" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></symbol>
+  <symbol id="s-click" viewBox="0 0 24 24"><path d="M5 21 10 3h4l5 18zM12 16l8-12M8 16h8"/></symbol>
+</svg>
+<div id="stProjectBar" class="st-row">
+  <svg class="st-emblem"><use href="#s-arrange"/></svg>
+  <select id="stProjects" aria-label="Open project"></select>
+  <button id="stNew" class="st-icon" aria-label="New project" title="New project"><svg><use href="#plus"/></svg></button>
+  <button id="stRename" class="st-icon" aria-label="Rename project" title="Rename project"><svg><use href="#s-pen"/></svg></button>
+  <div class="st-sep"></div>
+  <button id="stUndo" class="st-icon" aria-label="Undo" title="Undo (Ctrl Z)"><svg><use href="#s-undo"/></svg></button>
+  <button id="stRedo" class="st-icon" aria-label="Redo" title="Redo (Ctrl Shift Z)"><svg><use href="#s-redo"/></svg></button>
+  <span id="stSaved"></span>
+  <span class="st-flex"></span>
+  <button id="stFollow" hidden aria-pressed="false" title="Allow invited AI sessions to play, pause, stop and seek in this open project">AI playback</button>
+  <button id="stShare"><svg><use href="#s-share"/></svg><span>Share with AI</span></button>
+  <button id="stImport"><svg><use href="#s-in"/></svg>Import</button>
+  <input type="file" id="stFiles" accept=".mid,.midi,.wav,.flac,.mp3,.m4a,.ogg,audio/*" hidden>
+  <button id="stExport" class="primary"><svg><use href="#download"/></svg>Export</button>
+</div>
+<div id="stNotice" class="st-row" hidden><span role="status"></span><button aria-label="Dismiss"><svg><use href="#close"/></svg></button></div>
+<div id="stWelcome" hidden>
+  <div class="st-illustration" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <h1>Start a session</h1>
+  <p>Record, import a song, or arrange a few bars with the built-in instruments. Share the project to work on it with your AI.</p>
+  <div class="st-row"><button id="stBlank" class="primary"><svg><use href="#plus"/></svg>New project</button><button id="stDemo"><svg><use href="#s-play"/></svg>Open demo song</button></div>
+  <small>Projects created by your AI will appear here.</small>
+</div>
+<div id="stWorkspace" hidden>
+  <div id="stTransport" class="st-row">
+    <div class="st-row st-buttons">
+      <button id="stRewind" title="Return to start" aria-label="Return to start"><svg><use href="#s-home"/></svg></button>
+      <button id="stStop" title="Stop" aria-label="Stop"><svg><use href="#s-stop"/></svg></button>
+      <button id="stPlay" class="primary" title="Play or pause (Space)" aria-label="Play"><svg><use href="#s-play"/></svg></button>
+      <button id="stRec" aria-label="Record" title="Record audio or MIDI"><svg><use href="#s-record"/></svg></button>
+      <button id="stLoop" aria-label="Loop" title="Loop the selected range" aria-pressed="false"><svg><use href="#s-loop"/></svg></button>
+      <button id="stClick" aria-label="Metronome" title="Metronome during playback" aria-pressed="false"><svg><use href="#s-click"/></svg></button>
+    </div>
+    <div class="st-display">
+      <div><strong id="stTime">001.1.00</strong><small id="stClock">0:00.000</small></div>
+      <label><input id="stBpm" aria-label="Tempo" type="number" min="20" max="400" step="any"><small>BPM</small></label>
+      <label><select id="stMeter" aria-label="Time signature"></select><small>Meter</small></label>
+    </div>
+    <label>Loop <input type="number" min="0" max="16384" step="any" id="stFrom" aria-label="Loop start"></label>
+    <label>to <input type="number" min="0" max="16384" step="any" id="stTo" aria-label="Loop end"> beats</label>
+    <span class="st-flex"></span>
+    <div class="st-master"><div class="st-row">Master <output id="stPeak">– dB</output></div><canvas id="stMeterBars" width="148" height="14"></canvas></div>
+  </div>
+  <div class="st-body">
+    <div class="st-main">
+      <div class="st-row st-tools">
+        <button id="stAddTrack"><svg><use href="#plus"/></svg>Track</button>
+        <button id="stAddClip"><svg><use href="#plus"/></svg>Clip</button>
+        <button id="stMarker" title="Add marker at playhead">Marker</button>
+        <div class="st-sep"></div>
+        <button id="stDuplicate" title="Duplicate clip (Ctrl D)" aria-label="Duplicate clip"><svg><use href="#copy"/></svg></button>
+        <button id="stSplit" title="Split at playhead (S)" aria-label="Split clip"><svg><use href="#s-split"/></svg></button>
+        <button id="stRemove" title="Delete selected clip" aria-label="Delete clip"><svg><use href="#s-bin"/></svg></button>
+        <span class="st-flex"></span>
+        <label>Snap<select id="stSnap"><option value="4">1 bar</option><option value="1">1/4</option><option value=".5">1/8</option><option value=".25" selected>1/16</option><option value=".125">1/32</option><option value="0">Off</option></select></label>
+        <label>Zoom<input id="stZoom" type="range" min="4" max="100" value="27"></label>
+        <button id="stFit">Fit</button>
+        <button id="stInspectorButton" aria-pressed="true" aria-label="Toggle inspector" title="Inspector"><svg><use href="#s-mix"/></svg></button>
+      </div>
+      <div class="st-arrange">
+        <div id="stHeaders"><div class="st-legend st-row">Tracks <span id="stCount"></span><small>Mute / Solo</small></div><div id="stTrackList"></div></div>
+        <div id="stTimeline" class="st-scroll"><div><canvas id="stGrid" tabindex="0" aria-label="Arrangement timeline"></canvas></div></div>
+        <div id="stEmpty" hidden><button id="stFirstTrack"><svg><use href="#plus"/></svg>Add your first track</button><p>Or drop MIDI or audio here</p></div>
+      </div>
+      <div class="st-row st-dock-tabs">
+        <button data-pane="piano"><svg><use href="#instrument"/></svg>Piano roll</button>
+        <button data-pane="mix"><svg><use href="#s-mix"/></svg>Mixer</button>
+        <button data-pane="history"><svg><use href="#clock"/></svg>History</button>
+        <button id="stLive" aria-pressed="false" title="Prepare individual channels for live volume, pan, mute and solo">Live mix</button>
+        <span class="st-flex"></span><span id="stSelection"></span>
+      </div>
+      <div id="stPiano">
+        <div class="st-row st-tools" id="stNotes">
+          <button id="stQuantize">Quantize</button>
+          <button id="stDown" title="Transpose down one semitone">−1</button>
+          <button id="stUp" title="Transpose up one semitone">+1</button>
+          <label>Velocity<input id="stVelocity" type="range" min="1" max="127" value="96"><output id="stVelocityText">96</output></label>
+          <button id="stErase" aria-label="Delete note"><svg><use href="#s-bin"/></svg></button>
+          <span class="st-flex"></span><small>Click to draw · Drag to move or resize · Right-click to erase</small>
+        </div>
+        <div id="stRoll" class="st-scroll"><div><canvas id="stKeys" tabindex="0" aria-label="Piano roll editor"></canvas></div></div>
+        <p id="stRollHint">Select a MIDI clip to edit its notes.</p>
+      </div>
+      <div id="stMix" hidden></div>
+      <div id="stHistory" hidden></div>
+    </div>
+    <aside id="stInspector"></aside>
+  </div>
+  <div id="stStatus" class="st-row"><span id="stOperation" role="status">Ready</span><span class="st-flex"></span><span id="stStats"></span></div>
+</div>
+<dialog id="stDialog"><form id="stForm"><div class="st-row"><h2></h2><span class="st-flex"></span><button type="button" id="stCancel" aria-label="Close"><svg><use href="#close"/></svg></button></div><div id="stDialogBody"></div><div class="st-row" id="stDialogActions"><button type="button" id="stDismiss">Cancel</button><button class="primary" id="stAccept">Create</button></div></form></dialog>

@@ -1,0 +1,181 @@
+"""Playwright interaction with the real shared edit routes and Web Audio output."""
+
+import os
+import secrets
+import tempfile
+import wave
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect
+
+from daw.api import server
+from daw.config.models import Settings
+from daw.host.status import HostStatus
+from daw.studio.store import Studio
+from tests.browser_selection import BrowserTest, catalog
+from tests.fixtures import ensemble
+
+
+class StudioBrowserTest(BrowserTest):
+    browser_args = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+
+    @classmethod
+    def make_library(cls):
+        secret = secrets.token_urlsafe(32)
+        cls.enterClassContext(patch.dict(os.environ, DAW_API_TOKEN=secret))
+        cls.enterClassContext(
+            patch.object(
+                server, "read_config", return_value=Settings(instruments={}, sample_rate=16000)
+            )
+        )
+        monitor = HostStatus()
+        monitor.address = "http://192.168.1.23:8765"
+        cls.host = server.app.state
+        cls.enterClassContext(patch.object(cls.host, "dashboard", monitor, create=True))
+        cls.ai = cls.enterClassContext(TestClient(server.app))
+        link = cls.ai.post("/ai/invite", headers={"Authorization": "Bearer " + secret}).json()[
+            "link"
+        ]
+        token = cls.ai.post(
+            "/session", headers={"Authorization": "Bearer " + link.split("#token=")[1]}
+        ).json()["access_token"]
+        cls.ai.headers["Authorization"] = "Bearer " + token
+        return Mock(scan=Mock(return_value=catalog()))
+
+    def setUp(self):
+        self.host.studio = Studio(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.page = self.browser.new_page(viewport={"width": 1420, "height": 960})
+        self.errors = []
+        self.addCleanup(self.assertEqual, self.errors, [])
+        self.addCleanup(self.page.close)
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.page.goto(self.url)
+        self.page.locator("#toStudio").click()
+        expect(self.page.locator("#stDemo")).to_be_visible()
+
+    def test_agent_session_updates_the_browser_and_mix(self):
+        page = self.page
+        page.locator("#stDemo").click()
+        expect(page.locator(".st-track")).to_have_count(5)
+        self.assertFalse(self.ai.get("/studio/projects").json()["projects"])
+        page.locator("#stShare").click()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stShare")).to_have_text("Shared with AI")
+        (doc,) = self.ai.get("/studio/projects").json()["projects"]
+        url = "/studio/projects/" + doc["id"]
+        result = self.ai.post(
+            url + "/edit",
+            json={
+                "revision": doc["revision"],
+                "operations": [{"op": "set_song", "values": {"name": "From the AI", "bpm": 115}}],
+            },
+        )
+        self.assertEqual(result.status_code, 200)
+        expect(page.locator("#stBpm")).to_have_value("115")
+        expect(page.locator("#stSaved")).to_contain_text("AI")
+        page.locator("#stFollow").click()
+        expect(page.locator("#stFollow")).to_have_attribute("aria-pressed", "true")
+        page.wait_for_function(
+            "document.querySelector('#stFollow').getAttribute('aria-pressed') === 'true'"
+        )
+        for _ in range(25):
+            if self.ai.get(url + "/transport").json()["enabled"]:
+                break
+            page.wait_for_timeout(100)
+        self.assertEqual(
+            self.ai.post(
+                url + "/transport", json={"revision": 3, "action": "play", "beat": 0}
+            ).status_code,
+            200,
+        )
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
+        expect(page.locator("#stClock")).not_to_have_text("0:00.000")
+        page.locator("#stStop").click()
+        page.locator("[data-pane=mix]").click()
+        page.locator("#stLive").click()
+        page.locator("#stPlay").click()
+        expect(page.locator("#stOperation")).to_contain_text("Live mix", timeout=15000)
+        page.locator("#stMix .mute").first.click()
+        expect(page.locator("#stSaved")).to_contain_text("Rev 4")
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        self.assertTrue(self.ai.get(url).json()["song"]["tracks"][0]["mute"])
+        page.locator("#stStop").click()
+        page.locator("#stUndo").click()
+        expect(page.locator("#stMix .mute").first).to_have_attribute("aria-pressed", "false")
+        for width in (850, 390):
+            page.set_viewport_size({"width": width, "height": 850})
+            expect(page.locator("#stInspector")).to_be_hidden()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+
+    def test_draw_move_duplicate_export_and_undo(self):
+        page = self.page
+        page.locator("#stBlank").click()
+        page.locator("#stAccept").click()
+        page.locator("#stFirstTrack").click()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stKeys")).to_be_visible()
+        page.locator("#stKeys").click(position={"x": 90, "y": 112})
+        expect(page.locator("#stSaved")).to_contain_text("Rev 3")
+        expect(page.locator("#stInspector")).to_contain_text("1 note · 0 controller events")
+        box = page.locator("#stGrid").bounding_box()
+        x, y = box["x"] + 40, box["y"] + 75
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 108, y, steps=5)
+        page.mouse.up()
+        expect(page.locator('#stInspector [aria-label="Start"]')).to_have_value("4")
+        page.locator("#stDuplicate").click()
+        expect(page.locator('#stInspector [aria-label="Start"]')).to_have_value("8")
+        page.locator("#stUndo").click()
+        expect(page.locator("#stSaved")).to_contain_text("Rev 6")
+        for fmt, magic in [("midi", b"MThd"), ("mix", b"RIFF")]:
+            page.locator("#stExport").click()
+            page.locator("#stForm select").select_option(fmt)
+            with page.expect_download() as download:
+                page.locator("#stAccept").click()
+            self.assertEqual(download.value.path().read_bytes()[:4], magic)
+        page.locator("#stFiles").set_input_files(
+            {"name": "test.mid", "mimeType": "audio/midi", "buffer": ensemble()}
+        )
+        expect(page.locator(".st-track")).to_have_count(3)
+
+    def test_keyboard_and_microphone_recording(self):
+        page = self.page
+        page.locator("#stBlank").click()
+        page.locator("#stAccept").click()
+        for i, mode in enumerate(("keyboard", "mic"), 1):
+            page.locator("#stRec").click()
+            page.locator("#stForm select").select_option(mode)
+            page.locator("#stAccept").click()
+            expect(page.locator("#stOperation")).to_contain_text("Recording")
+            if mode == "keyboard":
+                page.keyboard.press("a", delay=170)
+                page.keyboard.press("d", delay=200)
+            else:
+                page.wait_for_timeout(900)
+            page.locator("#stStop").click()
+            expect(page.locator(".st-track")).to_have_count(i, timeout=8000)
+        expect(page.locator("#stInspector")).to_contain_text("Audio clip")
+        doc = self.host.studio.get(True, self.host.studio.listing(True)[0]["id"])
+        self.assertEqual(len(doc["song"]["tracks"][0]["clips"][0]["notes"]), 2)
+        self.assertGreater(doc["assets"][0]["seconds"], 0.1)
+
+    def test_export_uses_current_host_settings_after_playback(self):
+        page = self.page
+        page.locator("#stDemo").click()
+        page.locator("#stPlay").click()
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause", timeout=12000)
+        page.locator("#stStop").click()
+        original = self.host.settings
+        self.addCleanup(self.host.worker.configure, original)
+        settings = original.model_copy(update={"bit_depth": 16})
+        with patch.object(self.host, "settings", settings):
+            self.host.worker.configure(settings)
+            self.host.config_revision += 1
+            page.locator("#stExport").click()
+            with page.expect_download() as download:
+                page.locator("#stAccept").click()
+            with wave.open(str(download.value.path()), "rb") as wav:
+                self.assertEqual(wav.getsampwidth(), 2)
