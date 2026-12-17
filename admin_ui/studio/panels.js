@@ -1,6 +1,7 @@
 import { $, s, on, emit, api, esc, icon, track, clip, setTrack, setClip, setSong, select, edit, key, grid, round, error, dialog, notice } from "./model.js";
 import {timeline,piano} from "./timeline.js";
 import {active, ready, instrumentState} from "./realtime.js";
+import {bindValue} from "./values.js";
 
 const voices={keys:"Electric keys",bass:"Round bass",pad:"Warm pad",pluck:"Glass pluck",drums:"Drum kit",audio:"Audio"};
 const voiceName=id=>voices[id]||id.slice(4);
@@ -49,25 +50,36 @@ const options=(current, audio=false)=>{
   return items.map(([id,name])=>`<option value="${esc(id)}" ${current===id?"selected":""}>${esc(name)}</option>`).join("");
 };
 const ms=t=>["mute","solo"].map(k=>`<button class="st-ms ${k}" data-ms="${k}" aria-label="${k} ${esc(t.name)}" aria-pressed="${t[k]}">${k[0].toUpperCase()}</button>`).join("");
-const fader=(value,cls="")=>`<input type="range" class="${cls}" min="-60" max="12" step=".5" aria-label="Volume" value="${value}">`;
+const fader='<input type="range" min="-60" max="12" step=".5" aria-label="Volume">';
+const level=`<label class="st-gain"><input>dB</label>${fader}`;
+function volume(row,t) {
+  const slider=row.querySelector("[aria-label=Volume]");
+  const field=row.querySelector(".st-gain input");
+  const value=t?t.gain_db:s.doc.song.master_db;
+  if(field) {
+    slider.className="fader";
+    slider.id=t?"st-level-"+t.id:"st-master-level";
+  }
+  slider.title=value+" dB";
+  bindValue(slider,field,{
+    value,label:(t?t.name:"Master")+" volume in dB",
+    preview:n=>{
+      slider.title=n+" dB";
+      emit("fader",t?{id:t.id,gain_db:n}:{master_db:n});
+    },
+    commit:n=>t?setTrack({gain_db:n},t.id):setSong({master_db:n}),
+  });
+}
 function channel(row,t){
   row.style.setProperty("--color",t.color);
   const editor=row.querySelector(".st-edit-vst");
   if(editor)editor.onclick=()=>editVst(t);
   row.querySelectorAll("[data-ms]").forEach(b=>b.onclick=()=>setTrack({[b.dataset.ms]:!t[b.dataset.ms]},t.id));
   row.onclick=e=>{
-    if(e.target.closest("button,input"))return;
+    if(e.target.closest("button,input,label"))return;
     s.focus="timeline";select(t.id,t.clips[0]?.id);
   };
-  const volume=row.querySelector("input[aria-label=Volume]");
-  volume.oninput=()=>{
-    const out=row.querySelector("output");
-    if(out)out.textContent=volume.value+" dB";
-    volume.title=volume.value+" dB";
-    emit("fader",{id:t.id,gain_db:+volume.value});
-  };
-  volume.onchange=()=>setTrack({gain_db:+volume.value},t.id);
-  volume.title=t.gain_db+" dB";
+  volume(row,t);
 }
 
 function headers(){
@@ -80,7 +92,7 @@ function headers(){
     const name=voiceName(t.instrument);
     const sound=editorButton(t,name)||`<small title="${esc(name)}">${esc(name)}</small>`;
     row.innerHTML=`<div class="st-row"><small class="st-index">${String(i+1).padStart(2,"0")}</small><strong>${esc(t.name)}</strong><span class="st-flex"></span>${ms(t)}</div>
-      <div class="st-row">${badge(t)}${sound}${fader(t.gain_db)}</div>`;
+      <div class="st-row">${badge(t)}${sound}${fader}</div>`;
     channel(row,t);
     box.append(row);
   });
@@ -97,20 +109,24 @@ function mixer(){
     strip.className="st-strip"+(t===track()?" current":"");
     strip.innerHTML=`<strong>${esc(t.name)}</strong>
       <div class="st-row">${badge(t)}${editorButton(t)}${ms(t)}</div>
-      <input type="range" min="-1" max="1" step=".01" value="${t.pan}" title="Pan" aria-label="Pan">
-      <output>${t.gain_db} dB</output>${fader(t.gain_db,"fader")}
+      <div class="st-row st-pan"><input type="range" min="-1" max="1" step=".01" title="Pan" aria-label="Pan"><input></div>
+      ${level}
       <small>${typeof s.peaks[t.id]==="number" ? s.peaks[t.id].toFixed(1)+" dBFS peak":"No peak yet"}</small>`;
-    strip.querySelector("[aria-label=Pan]").oninput=e=>emit("fader",{id:t.id,pan:+e.target.value});
-    strip.querySelector("[aria-label=Pan]").onchange=e=>setTrack({pan:+e.target.value},t.id);
+    const pan=strip.querySelector("[aria-label=Pan]");
+    pan.id="st-pan-"+t.id;
+    bindValue(pan,pan.nextElementSibling,{
+      value:t.pan,label:t.name+" pan",
+      preview:pan=>emit("fader",{id:t.id,pan}),
+      commit:pan=>setTrack({pan},t.id),
+    });
     channel(strip,t);
     box.append(strip);
   }
   const master=document.createElement("div");
   master.className="st-strip master";
   master.style.setProperty("--color","#63e4bf");
-  master.innerHTML=`<strong>Master</strong><small>Stereo out</small><output>${s.doc.song.master_db} dB</output>${fader(s.doc.song.master_db,"fader")}`;
-  master.querySelector("input").oninput=e=>{master.querySelector("output").textContent=e.target.value+" dB"; emit("fader",{master_db:+e.target.value});};
-  master.querySelector("input").onchange=e=>setSong({master_db:+e.target.value});
+  master.innerHTML=`<strong>Master</strong><small>Stereo out</small>${level}`;
+  volume(master);
   box.append(master);
   updateBadges(box);
   box.scrollLeft=left;
@@ -129,24 +145,25 @@ function inspector(){
     return node;
   }
   function field(parent,label,initial,commit,attrs={}){
-    const row=document.createElement("label"), el=document.createElement(attrs.options?"select":"input");
+    const range=attrs.type==="range";
+    const row=document.createElement(range?"div":"label"), el=document.createElement(attrs.options?"select":"input");
     row.textContent=label;
     if(attrs.options)el.innerHTML=attrs.options;
     else Object.assign(el,{type:typeof initial==="number"?"number":"text",...attrs});
     el.value=initial;
     el.setAttribute("aria-label",label);
     row.append(el);
-    if(attrs.type==="range"){
-      const out=document.createElement("output");
-      el.oninput=()=>{
-        out.textContent=el.value;
-        if(label==="Level dB")emit("fader",{id:t.id,gain_db:+el.value});
-        if(label==="Pan")emit("fader",{id:t.id,pan:+el.value});
-        if(label==="Master dB")emit("fader",{master_db:+el.value});
-      };
-      out.textContent=initial;row.append(out);
-    }
-    el.onchange=()=>{
+    if(range){
+      row.className="st-row st-param";
+      el.id="st-param-"+label.replaceAll(" ","-");
+      const number=document.createElement("input");
+      bindValue(el,number,{value:initial,label:label+" value",commit,preview:n=>{
+        if(label==="Level dB")emit("fader",{id:t.id,gain_db:n});
+        if(label==="Pan")emit("fader",{id:t.id,pan:n});
+        if(label==="Master dB")emit("fader",{master_db:n});
+      }});
+      row.append(number);
+    } else el.onchange=()=>{
       if(!el.value||!el.checkValidity()){el.reportValidity();el.value=initial;return;}
       commit(typeof initial==="number"?+el.value:el.value);
     };
@@ -282,7 +299,7 @@ function pane(center){
   $("stNotes").hidden=$("stRoll").hidden=!c||!!c.audio_id;
   $("stRollHint").hidden=!!c&&!c.audio_id;
   $("stRollHint").textContent=c?.audio_id?"Edit audio offset, fades and level in the inspector.":"Select a MIDI clip or double-click a lane to draw notes.";
-  $("stVelocity").value=s.velocity;$("stVelocityText").textContent=s.velocity;
+  $("stVelocity").value=s.velocity;$("stVelocityText").value=s.velocity;
   $("stErase").disabled=s.note<0;
   $("stAddClip").disabled=!t;
   for(const id of ["stDuplicate","stRemove","stSplit"])$(id).disabled=!c;
@@ -319,7 +336,13 @@ export function bindPanels(){
     for (const b of document.querySelectorAll(".st-articulation")) b.disabled=!ready() || !track() || instrumentState(track())!=="ready";
   });
   on("controls",()=>refreshVst?.());
-  on("select",center=>{if(s.doc){headers();inspector();timeline();pane(center);}});
+  on("select",center=>{
+    if(!s.doc)return;
+    // Saving rebuilds the panels after Tab has already focused the next control.
+    const focus=document.activeElement;
+    headers();inspector();timeline();pane(center);
+    if(focus.id&&!focus.isConnected)$(focus.id)?.focus({preventScroll:true});
+  });
   on("peaks",()=>{if(s.pane==="mix")mixer();});
   on("document",({changed,center})=>{
     if(!s.doc){refreshVst=null;return;}

@@ -89,7 +89,7 @@ function listen(rt, keyboard, devices) {
   };
   if (keyboard) {
     document.addEventListener("keydown", e => {
-      if (s.recording || s.arming || e.repeat || e.ctrlKey || e.metaKey || e.altKey ||
+      if ($("studioView").hidden || s.recording || s.arming || e.repeat || e.ctrlKey || e.metaKey || e.altKey ||
           $("stDialog").open || e.target.closest("input,select,textarea")) return;
       const i = keys.indexOf(e.key.toLowerCase());
       if (i < 0) return;
@@ -101,7 +101,7 @@ function listen(rt, keyboard, devices) {
   }
   for (const input of devices) {
     input.addEventListener("midimessage", ({data:[statusByte,key,value]}) => {
-      if (s.recording || s.arming || $("stDialog").open) return;
+      if ($("studioView").hidden || s.recording || s.arming || $("stDialog").open) return;
       const kind = statusByte >> 4;
       if (kind===8 || kind===9) note(input.id+"/"+(statusByte&15)+"/"+key,key,kind===9?value:0);
       else if ([11,13,14].includes(kind)) midi(track(),kind,key,value);
@@ -136,8 +136,11 @@ function connected(rt, data) {
 }
 
 function report(rt, data) {
+  // The worker continues loading and sending instrument events offscreen.
+  if ($("studioView").hidden) return;
   if (s.doc?.revision < data.revision) poll();
-  if (rt.counters?.revision!==data.revision && data.revision===s.doc.revision) {
+  if (rt.reconciled!==data.revision && data.revision===s.doc.revision) {
+    rt.reconciled=data.revision;
     // Retire instances removed by an edit only once the worker applied it.
     for (const [id,info] of rt.tracks) {
       if (!s.doc.song.tracks.some(t=>t.id===id && t.instrument==="vst:"+info.alias)) {
@@ -246,7 +249,10 @@ export function bindRealtime(callbacks) {
       streamProject(session);
     }
   });
-  on("show",start);
+  on("show",refresh=>{
+    if (ready()) playbackStatus();
+    else start(refresh);
+  });
   $("stRealtime").onclick=()=>{
     if (s.recording || s.arming) return;
     enabled=!active();
@@ -282,7 +288,9 @@ export function bindRealtime(callbacks) {
     } catch(e) {error(e);}
   };
   $("stPanic").onclick=()=>{session?.release?.();send("panic");};
-  on("fader",({id,...values})=>send("mix",{track:id,...values}));
-  on("hide",()=>disconnect());
+  // The live protocol addresses the master with gain_db and no track ID.
+  on("fader",({id,gain_db,master_db,pan})=>send("mix",{track:id,gain_db:gain_db??master_db,pan}));
+  // Navigation pauses the transport. Keep the project, device and VSTs open.
+  on("hide",()=>session?.release?.());
   window.addEventListener("pagehide",()=>disconnect());
 }

@@ -132,7 +132,14 @@ body:has(> #studioView:not([hidden])) > header, #stProjectBar, #stNotice, #stTra
 #stPiano, #stMix, #stHistory { height: var(--dock); flex: none; }
 #stPiano { display: flex; flex-direction: column; }
 #stRollHint { margin: auto; padding: 18px; text-align: center; }
-#stNotes output { width: 24px; }
+#studioView input.st-value {
+  height: 22px; width: 54px; margin: 0; padding: 0 3px; font: inherit; font-size: 12px;
+  color: #dbe1ec; text-align: right; background: transparent; border-color: transparent;
+}
+#studioView input.st-value:hover { background: #282e35; border-color: #414952; }
+#studioView input.st-value:focus { background: #101519; outline: none; border-color: var(--accent); color: white; }
+#studioView input.st-value:focus:invalid { border-color: var(--danger); }
+#studioView #stVelocityText { width: 36px; text-align: center; }
 #stHistory { padding: 4px 22px; overflow: auto; }
 #stHistory > div { padding: 9px 0; border-bottom: 1px solid var(--edge); }
 #stHistory > div.current { color: var(--accent); }
@@ -143,14 +150,19 @@ body:has(> #studioView:not([hidden])) > header, #stProjectBar, #stNotice, #stTra
 .st-strip.current { background: #232930; }
 .st-strip.master { margin-left: auto; border-left: 1px solid var(--edge); background: var(--rack); position: sticky; right: 0; }
 #studioView .st-strip input { accent-color: var(--color); }
+#studioView .st-gain { gap: 3px; color: var(--label); font-size: 12px; cursor: text; }
+#studioView .st-gain .st-value { field-sizing: content; width: auto; min-width: 2ch; max-width: 68px; color: inherit; }
+#studioView .st-gain .st-value:focus { min-width: 52px; }
+#studioView .st-pan { width: 100%; max-width: 144px; gap: 2px; }
+#studioView .st-pan input[type=range] { flex: 1; width: 0; }
+#studioView .st-pan .st-value { width: 44px; color: var(--label); }
 #studioView .st-strip input.fader { writing-mode: vertical-lr; direction: rtl; width: 24px; height: auto; flex: 1; min-height: 62px; }
 #stInspector { flex: none; width: var(--inspector); background: var(--rack); border-left: 1px solid var(--edge); overflow: auto; }
 #stInspector > section { padding: 13px 15px; border-bottom: 1px solid var(--edge); }
 #stInspector h3 { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #c4ccd7; margin: 0 0 12px; }
-#stInspector label { font-size: 12px; justify-content: space-between; margin: 7px 0; }
+#stInspector label, #stInspector .st-param { font-size: 12px; color: var(--label); justify-content: space-between; margin: 7px 0; }
 #stInspector label > * { width: 58%; }
 #stInspector input[type=range] { flex: 1; width: 40%; }
-#stInspector output { width: 47px; text-align: right; color: #dbe1ec; }
 #stInspector h3 i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--color); }
 #stInspector input[type=color] { padding: 1px; width: 32px; }
 #stInspector .st-point { margin-top: 6px; }
