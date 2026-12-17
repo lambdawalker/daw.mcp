@@ -13,7 +13,7 @@ Start [the host](#windows-host), then choose **Studio → Open demo song → Pla
 1. Select **Share with AI** on a project you want the agent to work on. Host-created projects start private. Agent-created projects start shared and appear in the project selector.
 2. Choose **Server → Copy new AI link** and give the entire [invitation](#connect-an-ai-agent) to a trusted agent. An agent with an active session can already see shared projects. Return to **Studio** to see its edits.
 3. Try asking *“Open Afterglow. Add a new trumpet track answering the keys in bars 5–8. Use an enabled SWAM trumpet if available. Otherwise sketch the part with a built-in sound and suggest a suitable plugin. Render the last four bars and check for clipping.”*
-4. To let the agent play the song through this browser, turn on **AI playback** in the shared project. It permits play, pause, seek and stop while the project is open. Switching projects or leaving Studio turns it off. The agent cannot start a recording.
+4. To let the agent control your current Studio playback, turn on **AI playback** in the shared project. It permits play, pause, seek and stop while the project is open. Switching projects or leaving Studio turns it off. The agent cannot start a recording or select an output device.
 
 Sharing gives **all invited sessions on this host** read, edit and render access, including recordings and undo history. **Shared with AI → Make private** blocks subsequent agent access. An existing download cannot be recalled. Only the host can share or delete a project. Use the pencil by the project name to rename or delete it.
 
@@ -29,7 +29,21 @@ Sharing gives **all invited sessions on this host** read, edit and render access
 | Compare | **Space** plays or pauses. **History** identifies changes by host or AI. **Ctrl+Z** undoes the most recent change and **Ctrl+Shift+Z** redoes it. Use Command on macOS. |
 | Export | Choose a full WAV mix, a loop range, an isolated WAV stem from the selected track, or a type 1 MIDI file. A stem ignores mute and solo. Loop exports omit the tail. |
 
-**Play** renders the current arrangement on the host before playback. **Live mix** prepares separate channels for immediate fader, pan, mute and solo changes. The browser preview uses its own dynamics processing. WAV exports always run through the host master. This is a browser recording and editing workflow with device-dependent latency. Native low-latency VST monitoring and automatic recording latency compensation are unavailable.
+### Real-time playback
+
+1. Open a project and choose **Real time** beside the master meter. Choose a stereo output and start at **256 frames**. Select your audio interface for direct host output. **Browser · Web Audio** also works without a host audio device. It queues up to 48 ms of audio at 48 kHz with 256-frame blocks. Hover over the status bar counters for your current output timing.
+2. Optionally enable **Listen to connected MIDI keyboards** and grant Chrome permission. Choose **Connect**. The Python worker loads an independent instance for each VST3 track in this project. Large sample libraries can take time to load.
+3. Select a MIDI track, then play your keyboard or click the piano roll. With computer keys enabled, use **A W S E D F T G Y H U J K O L P** for C4 through E5. This takes over the **S** shortcut while connected. The split button still works. Choose **Record** to save a take.
+4. Press **Play** to start at the playhead. Move the mixer faders, adjust exposed VST parameters or edit the arrangement during playback. Shared agent edits also take effect as they arrive. To have the agent start and stop playback, enable **AI playback** separately.
+5. **Panic** stops playback and releases held notes. Click **Real time** again to disconnect and release the device and instruments. Switching projects, leaving Studio or changing the host configuration also ends the session.
+
+The status bar reports buffer size, processing load, late blocks and output dropouts. **Late** counts blocks whose audio processing took longer than the audio they contain. **Dropouts** counts audio output underruns. Try 512 or 1024 frames if you hear gaps. If playback is stable, 128 or 64 can improve responsiveness. At 48 kHz, 256 frames span 5.33 ms. Actual key-to-speaker latency also includes input, driver, queue and plugin delays. Recording uses the browser's clock and has no automatic hardware latency compensation.
+
+Only one local Studio tab can run the real-time engine at a time. It follows the host sample rate, **Maximum parts** and **Maximum events** and accepts up to 256 MiB of referenced PCM sources. Every track counts, including muted tracks. The device must support stereo at the selected rate. On Linux, direct output requires the system PortAudio library. On Windows, the sounddevice wheel includes PortAudio. If an installed ASIO driver is missing from the list, set `$env:SD_ENABLE_ASIO = '1'` before starting the host to request the ASIO-enabled build.
+
+Adding a new instrument, importing a large source or rebuilding effect chains can briefly interrupt audio. A crashed or stalled live plugin ends the live session. The dashboard, saved project and offline renderer run separately. Reconnect after addressing the issue.
+
+With **Real time** off, **Play** renders the arrangement before playback. **Live mix** prepares separate channels for browser faders, pan, mute and solo. WAV exports always use the offline host master, including when real-time playback is active. Real-time playback can run past the WAV duration limit.
 
 Each project uses one tempo and a quarter-note beat starting at zero. MIDI tempo changes are converted to positions that preserve elapsed time at the project tempo. Audio plays at its source speed. To audition a long piece, set a shorter loop or raise **Settings → Maximum duration**. The render limits apply to each bounce, including its tail. Live mix allows 256 MiB of decoded channels at a time.
 
@@ -44,7 +58,7 @@ After exchanging the invitation, use the session bearer token for `GET /studio` 
 | `GET /summary` or `GET /tracks/{track_id}` | Inspect the arrangement or one detailed track. Use the project URL itself for the full document. |
 | `POST /edit`, `POST /undo`, `POST /redo` | Apply a batch of up to 256 operations, or step through saved history. |
 | `POST /audio` or `POST /midi` | Send raw PCM WAV or MIDI with `X-Revision` and optional `X-Start-Beat`. |
-| `GET /transport` or `POST /transport` | Check playback status or queue an audition with the host's permission. |
+| `GET /transport` or `POST /transport` | Check playback status or queue an audition with the host's permission. When active, `realtime` reports the live revision, frames per block, late blocks and dropouts. |
 | `POST /render` or `GET /midi` | Download the mix, a stem or an excerpt with measurements, or export MIDI. |
 
 ## Windows host
@@ -277,7 +291,14 @@ Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) er
 
 ## Development
 
-Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The `studio` package owns project storage, editing, sequencing, media and mixdown. Its browser editor lives in `admin_ui/studio/`. The root shell and batch launchers invoke `daw.host.launcher`.
+Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The `studio` package owns project storage, editing, sequencing, media and mixdown. Its browser editor lives in `admin_ui/studio/`. The `realtime` package runs a separate process for live VSTs, sample scheduling, mixing and device output. The private dashboard WebSocket carries controls, meters and optional stereo PCM to a browser AudioWorklet. The root shell and batch launchers invoke `daw.host.launcher`.
+
+To benchmark live processing without opening an audio device, use the built-in *Afterglow* arrangement. The second example replaces the first two tracks with enabled VST aliases. Substitute aliases from your own library. The table measures block computation after instrument loading. It excludes device and network delays.
+
+```powershell
+uv run --locked python -m daw.realtime.benchmark --rate 48000
+uv run --locked python -m daw.realtime.benchmark --alias piano --alias bass --frames 256 --seconds 20
+```
 
 ```powershell
 uv sync --locked

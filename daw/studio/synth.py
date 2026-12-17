@@ -47,26 +47,32 @@ def synthesize(track, frames, rate, start, end, seconds, deadline):
         work += count
         if work > 200_000_000:
             raise ProjectError("Dense synth part. Render a shorter range.")
-        freq = 440 * 2 ** ((note.pitch - 69) / 12)
         for i in range(0, count, 65536):
             t = np.arange(i, min(i + 65536, count)) / rate
-            velocity = (note.velocity / 127) ** 1.35
             segment = audio[:, offset + i : offset + i + len(t)]
-            if not voice:
-                segment += drum(note.pitch, t, rng) * velocity
-                continue
-            attack, decay, release, level, harmonics = voice
-            env = np.minimum(t / attack, 1) * np.exp(-t / decay)
-            env *= np.maximum(0, 1 - np.maximum(0, t - held) / release) ** 2
-            phase = 2 * np.pi * freq * t
-            mono = np.zeros_like(phase)
-            for h, weight in enumerate(harmonics, 1):
-                if h * freq < 0.48 * rate:
-                    mono += np.sin(phase * h) * (weight if h == 1 else weight * velocity)
-            env *= level * velocity
-            segment += env * mono
-            if track.instrument in ("pad", "keys") and freq < 0.47 * rate:
-                detune = 0.003 if track.instrument == "pad" else 0.0009
-                for ch, direction in enumerate((-1, 1)):
-                    segment[ch] += env * 0.33 * np.sin(phase * (1 + direction * detune))
+            mix_voice(segment, track.instrument, note.pitch, note.velocity, t, held, rate, rng)
     return audio
+
+
+def mix_voice(segment, instrument, pitch, strength, t, held, rate, rng):
+    """Accumulate a slice of one voice, with t relative to the note onset."""
+    voice = VOICES.get(instrument)
+    freq = 440 * 2 ** ((pitch - 69) / 12)
+    velocity = (strength / 127) ** 1.35
+    if not voice:
+        segment += drum(pitch, t, rng) * velocity
+        return
+    attack, decay, release, level, harmonics = voice
+    env = np.minimum(t / attack, 1) * np.exp(-t / decay)
+    env *= np.maximum(0, 1 - np.maximum(0, t - held) / release) ** 2
+    phase = 2 * np.pi * freq * t
+    mono = np.zeros_like(phase)
+    for h, weight in enumerate(harmonics, 1):
+        if h * freq < 0.48 * rate:
+            mono += np.sin(phase * h) * (weight if h == 1 else weight * velocity)
+    env *= level * velocity
+    segment += env * mono
+    if instrument in ("pad", "keys") and freq < 0.47 * rate:
+        detune = 0.003 if instrument == "pad" else 0.0009
+        for ch, direction in enumerate((-1, 1)):
+            segment[ch] += env * 0.33 * np.sin(phase * (1 + direction * detune))

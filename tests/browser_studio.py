@@ -179,3 +179,115 @@ class StudioBrowserTest(BrowserTest):
                 page.locator("#stAccept").click()
             with wave.open(str(download.value.path()), "rb") as wav:
                 self.assertEqual(wav.getsampwidth(), 2)
+
+    def enable_realtime(self, midi=False):
+        page = self.page
+        page.locator("#stRealtime").click()
+        page.locator("#stForm select[name=output]").select_option("browser")
+        page.locator("#stForm select[name=frames]").select_option("128")
+        if midi:
+            page.locator("#stForm input[name=midi]").check()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stPerformance")).to_contain_text("128 frames", timeout=15000)
+        expect(page.locator("#stLive")).to_be_disabled()
+
+    def test_realtime_browser_stream_and_agent_edits(self):
+        page = self.page
+        requests = []
+        page.on("request", lambda req: requests.append(req.url))
+        page.locator("#stDemo").click()
+        page.locator("#stShare").click()
+        page.locator("#stAccept").click()
+        expect(page.locator("#stShare")).to_have_text("Shared with AI")
+        self.enable_realtime()
+        page.locator("#stFollow").click()
+        (doc,) = self.ai.get("/studio/projects").json()["projects"]
+        url = "/studio/projects/" + doc["id"]
+        for _ in range(32):
+            if self.ai.get(url + "/transport").json()["enabled"]:
+                break
+            page.wait_for_timeout(100)
+        self.assertEqual(
+            self.ai.post(
+                url + "/transport", json={"revision": 2, "action": "play", "beat": 8}
+            ).status_code,
+            200,
+        )
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        expect(page.locator("#stClock")).to_contain_text("0:05.")
+        self.assertEqual(self.ai.get(url + "/transport").json()["realtime"]["frames"], 128)
+        expect(page.locator("#stPeak")).not_to_have_text("– dB")
+        self.assertEqual(
+            self.ai.post(
+                url + "/edit",
+                json={
+                    "revision": 2,
+                    "operations": [
+                        {"op": "set_song", "values": {"bpm": 112}},
+                        {
+                            "op": "set_track",
+                            "track": self.ai.get(url).json()["song"]["tracks"][0]["id"],
+                            "values": {"mute": True},
+                        },
+                    ],
+                },
+            ).status_code,
+            200,
+        )
+        expect(page.locator("#stBpm")).to_have_value("112")
+        expect(page.locator("#stTrackList .mute").first).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        page.locator("#stTrackList .mute").first.click()
+        expect(page.locator("#stSaved")).to_contain_text("Rev 4")
+        page.locator("#stStop").click()
+        expect(page.locator("#stClock")).to_have_text("0:00.000")
+        self.assertFalse([r for r in requests if r.endswith(("/render", "/monitor"))])
+        page.locator("#stRealtime").click()
+        expect(page.locator("#stPerformance")).to_be_hidden()
+        expect(page.locator("#stLive")).to_be_enabled()
+
+    def test_realtime_audition_input_record_and_panic(self):
+        page = self.page
+        page.evaluate("""() => {
+          const input=window.midiInput=new EventTarget();
+          input.addEventListener("midimessage",e=>input.onmidimessage?.(e));
+          Object.defineProperty(navigator, "requestMIDIAccess", {value: async()=>({inputs:new Map([["key",input]])})});
+          window.sendNote = bytes => input.dispatchEvent(Object.assign(new Event("midimessage"),{data:bytes}));
+        }""")
+        page.locator("#stBlank").click()
+        page.locator("#stAccept").click()
+        page.locator("#stFirstTrack").click()
+        page.locator("#stAccept").click()
+        self.enable_realtime(True)
+        peak = page.locator("#stPeak")
+        page.evaluate("sendNote([144,62,110])")
+        expect(peak).not_to_have_text("– dB")
+        page.evaluate("sendNote([128,62,0])")
+        expect(peak).to_have_text("– dB")
+        page.locator("#stKeys").click(position={"x": 30, "y": 110})
+        expect(peak).not_to_have_text("– dB")
+        expect(peak).to_have_text("– dB")
+        page.keyboard.down("a")
+        expect(peak).not_to_have_text("– dB")
+        page.locator("#stPanic").click()
+        expect(peak).to_have_text("– dB")
+        page.keyboard.up("a")
+        page.locator("#stRec").click()
+        page.locator("#stForm select").select_option("keyboard")
+        page.locator("#stAccept").click()
+        expect(page.locator("#stOperation")).to_contain_text("Recording")
+        page.keyboard.press("d", delay=260)
+        page.locator("#stStop").click()
+        expect(page.locator("#stSaved")).to_contain_text("Rev 3")
+        expect(page.locator("#stInspector")).to_contain_text("1 note")
+        page.locator("#stRec").click()
+        page.locator("#stForm select").select_option("midi")
+        page.locator("#stAccept").click()
+        expect(page.locator("#stOperation")).to_contain_text("Recording")
+        page.evaluate("sendNote([176,11,100]);sendNote([144,70,99]);sendNote([224,0,68])")
+        page.wait_for_timeout(160)
+        page.evaluate("sendNote([128,70,0]);sendNote([208,42])")
+        page.locator("#stStop").click()
+        expect(page.locator("#stInspector")).to_contain_text("1 note · 3 controller events")
+        page.locator("#toServer").click()
+        expect(page.locator("#stRealtime")).to_have_attribute("aria-pressed", "false")

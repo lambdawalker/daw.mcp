@@ -1,3 +1,4 @@
+import * as rt from "./realtime.js";
 import * as live from "./live.js";
 let graph;
 import { $,s,on,emit,track,poll,round,key,versions,projectUrl,api,write,edit,notice,error,status,dialog,icon,esc,clamp } from "./model.js";
@@ -26,12 +27,12 @@ function updateClock(){
   $("stTime").textContent=pad(1+Math.floor(s.beat/bar),3)+"."+(1+Math.floor(s.beat%bar))+"."+pad(Math.floor(s.beat%1*100));
   emit("time");
 }
-function meter(){
+function meter(level){
   const g=$("stMeterBars").getContext("2d");
   const samples=new Float32Array(256);
   if(s.playing&&analyser)analyser.getFloatTimeDomainData(samples);
   let peak=0;for(const n of samples)peak=Math.max(peak,Math.abs(n));
-  const db=peak?20*Math.log10(peak):-Infinity;
+  const db=level??(peak?20*Math.log10(peak):-Infinity);
   $("stPeak").textContent=db<-80?"– dB":db.toFixed(1)+" dB";
   for(let i=0;i<37;i++){
     g.fillStyle=i*1.25-46>db?"#313942":i<28?"#63e4bf":i<34?"#edbc69":"#ff777e";
@@ -43,10 +44,11 @@ function tick(){
   const {loop_start:a,loop_end:b}=s.doc.song;
   s.beat=startBeat+Math.max(0,ctx.currentTime-startTime)/beatSeconds();
   if(playingLoop&&s.beat>=b)s.beat=a+(s.beat-b)%(b-a);
-  if($("stClick").getAttribute("aria-pressed")==="true"&&Math.floor(s.beat)!==clickBeat){
+  if(!(rt.ready()&&s.playing)&&$("stClick").getAttribute("aria-pressed")==="true"&&Math.floor(s.beat)!==clickBeat){
     clickBeat=Math.floor(s.beat);tone(clickBeat%s.doc.song.beats_per_bar===0?92:85,.05,.1);
   }
-  meter();updateClock();
+  if(!rt.active())meter();
+  updateClock();
   if(s.recording&&(ctx.currentTime-startTime>600||s.beat>=16383)) {finishRecording();return;}
   if(!s.recording&&!playingLoop&&s.beat>=cutoff){pause();return;}
   raf=requestAnimationFrame(tick);
@@ -54,6 +56,7 @@ function tick(){
 let raf;
 function pause(){
   preparation++;
+  rt.send("pause");
   s.playing=false;s.pending=false;
   if(graph){graph.stop();graph=null;}
   if(source){source.onended=null;source.stop();source.disconnect();source=null;}
@@ -65,13 +68,16 @@ function pause(){
 }
 function stop(){
   if(s.recording){finishRecording();return;}
-  pause(); s.beat=s.loop?s.doc.song.loop_start:0;updateClock();
+  if(rt.active())rt.send("stop");else pause();
+  s.beat=s.loop?s.doc.song.loop_start:0;updateClock();
 }
 function seek(beat){
   if(!s.doc||s.recording)return;
   const resume=s.playing;
-  pause();s.beat=clamp(beat,0,16384);updateClock();
-  if(resume)play();
+  if(!rt.active())pause();
+  s.beat=clamp(beat,0,16384);updateClock();
+  if(rt.active())rt.send("seek",{beat:s.beat});
+  else if(resume)play();
   const box=$("stTimeline"),x=s.beat*+$("stZoom").value;
   if(x<box.scrollLeft||x>box.scrollLeft+box.clientWidth)box.scrollLeft=Math.max(0,x-32);
 }
@@ -95,6 +101,11 @@ async function bounce(opts={},fresh=false){
 async function play(){
   if(!s.doc||s.recording||s.arming)return;
   if(s.playing||s.pending){pause();return;}
+  if(rt.active()){
+    if(!rt.ready()){notice("Waiting for the live instruments to load.");return;}
+    rt.send("play",{beat:s.beat,loop:s.loop});
+    s.pending=true;return;
+  }
   const serial=++preparation;
   const a=audio(),song=s.doc.song;
   s.pending=true;status("Preparing mix…");notice();
@@ -198,16 +209,19 @@ function inputNote(pitch,down,velocity=98){
   const r=recording,at=(ctx.currentTime-startTime)/beatSeconds();
   if(down){
     if(!r.held.has(pitch)){
-      r.held.set(pitch,{start:at,pitch,velocity});tone(pitch);
+      r.held.set(pitch,{start:at,pitch,velocity});
+      if(rt.ready()&&r.track&&r.track.instrument!=="audio")rt.midi(r.track,9,pitch,velocity);
+      else tone(pitch);
     }
   } else if(r.held.has(pitch)){
+    rt.midi(r.track,8,pitch);
     const note=r.held.get(pitch);
     r.notes.push({...note,length:Math.max(.03,at-note.start)});
     r.held.delete(pitch);
   }
 }
 async function record(){
-  if(s.arming||s.writing)return;
+  if(s.arming||s.writing||(rt.active()&&!rt.ready()))return;
   if(s.recording){finishRecording();return;}
   pause();
   const f=await dialog("Record a take",`<label>Input<select name="input"><option value="mic">Microphone</option>
@@ -223,7 +237,7 @@ async function record(){
   try{
     audio();notice();
     let backing;
-    if(f.backing&&s.doc.end>r.at) {
+    if(!rt.active()&&f.backing&&s.doc.end>r.at) {
       status("Preparing backing track…");
       const mix=await bounce({});
       backing=mix.buffer??=await ctx.decodeAudioData(await mix.blob.arrayBuffer());
@@ -239,20 +253,31 @@ async function record(){
       };
 
     }else{
-      r.notes=[];r.held=new Map();
+      r.notes=[];r.events=[];r.held=new Map();
       if(f.input==="midi"){
         if(!navigator.requestMIDIAccess)throw new Error("Web MIDI is unavailable in this browser.");
         const midi=await navigator.requestMIDIAccess();
         r.inputs=[...midi.inputs.values()];
         if(!r.inputs.length)throw new Error("Connect a MIDI input first.");
         for(const input of r.inputs)input.onmidimessage=({data:[cmd,pitch,vel]})=>{
-          const kind=cmd&240;if(kind===128||kind===144)inputNote(pitch,kind===144&&vel>0,vel);
+          if(recording!==r)return;
+          const kind=cmd>>4;
+          if(kind===8 || kind===9)inputNote(pitch,kind===9&&vel>0,vel);
+          else if([11,13,14].includes(kind)){
+            rt.midi(r.track,kind,pitch,vel);
+            const start=(ctx.currentTime-startTime)/beatSeconds();
+            if(kind===11)r.events.push({start,type:"cc",control:pitch,value:vel});
+            if(kind===13)r.events.push({start,type:"pressure",value:pitch});
+            if(kind===14)r.events.push({start,type:"bend",value:pitch+128*vel-8192});
+          }
         };
       }
     }
     if(serial!==preparation||r.expected!==versions(s.doc)||$("studioView").hidden)throw new Error("Recording cancelled. Start the take again.");
     recording=r;s.recording=true;startBeat=r.at;startTime=ctx.currentTime;playingLoop=false;clickBeat=-1;
-    if(backing) {
+    if(rt.ready()&&f.backing&&s.doc.end>r.at) {
+      rt.send("play",{beat:r.at,loop:false});s.playing=true;
+    } else if(backing) {
       source=ctx.createBufferSource();source.buffer=backing;
       analyser=ctx.createAnalyser();analyser.fftSize=256;
       source.connect(analyser).connect(ctx.destination);
@@ -276,10 +301,12 @@ async function finishRecording(){
   if(r.inputs)for(const input of r.inputs)input.onmidimessage=null;
   s.recording=false; recording=null; pause();$("stRec").classList.remove("recording");
   $("stProjectBar").inert=false;
-  s.beat=r.at;updateClock();
+  s.beat=r.at;rt.send("loop",{enabled:s.loop});rt.send("seek",{beat:r.at});updateClock();
   if(r.mic){r.mic.stop();r.stream.getTracks().forEach(t=>t.stop());return;}
   if(!r.notes.length){notice("No notes recorded.");return;}
-  const c={id:key(),name:"Take",start:r.at,length:Math.max(.25,...r.notes.map(n=>n.start+n.length)),notes:r.notes};
+  const end=r.notes.reduce((last,n)=>Math.max(last,n.start+n.length),.25);
+  const length=Math.max(end,(r.events.at(-1)?.start??0)+.001);
+  const c={id:key(),name:"Take",start:r.at,length,notes:r.notes,events:r.events};
   let result;
   if(r.track&&r.track.instrument!=="audio")result=await edit({op:"add_clip",track:r.track.id,values:c},{tid:r.track.id,cid:c.id});
   else {
@@ -290,10 +317,45 @@ async function finishRecording(){
 }
 export function bindTransport(){
   bindFollow();
-  on("tone",pitch=>tone(pitch));
+  rt.bindRealtime({
+    pause,
+    end(){
+      if(s.recording)finishRecording();
+      pause();s.peaks={};emit("peaks");
+    },
+    update(data){
+      meter(data.peak);
+      s.peaks=data.peaks;
+      if(s.pane==="mix") {
+        const strips=$("stMix").querySelectorAll(".st-strip small");
+        s.doc.song.tracks.forEach((t,i)=>{
+          const db=data.peaks[t.id];
+          if(strips[i])strips[i].textContent=db==null?"– dBFS":db.toFixed(1)+" dBFS";
+        });
+      }
+      if(s.recording)return;
+      if(data.playing!==s.playing || s.pending) {
+        const playing=data.playing;
+        s.playing=playing;s.pending=false;
+        $("stPlay").innerHTML=icon(playing?"s-pause":"s-play");
+        $("stPlay").setAttribute("aria-label",playing?"Pause":"Play");
+        status(playing?"Real time · Playing":"Real time · Ready");
+      }
+      if(s.beat!==data.beat){s.beat=data.beat;updateClock();}
+    }
+  });
+  on("tone",pitch=>{
+    if(rt.active())rt.send("preview",{track:s.tid,key:pitch,value:s.velocity});
+    else tone(pitch);
+  });
   on("seek",seek);
   on("invalidate",doc=>{
     cache=null;
+    if(rt.active()){
+      live.reset();
+      if(!doc || doc.id!==s.doc?.id)rt.disconnect();
+      return;
+    }
     if(live.reset(doc)&&graph)graph.update(doc.song);
     else pause();
   });
@@ -307,8 +369,13 @@ export function bindTransport(){
     $("stLoop").setAttribute("aria-pressed",s.loop);
     updateClock();
   });
-  $("stLoop").onclick=()=>{pause();s.loop=!s.loop;$("stLoop").setAttribute("aria-pressed",s.loop);seek(s.loop?s.doc.song.loop_start:0);};
-  $("stClick").onclick=e=>e.currentTarget.setAttribute("aria-pressed",e.currentTarget.getAttribute("aria-pressed")!=="true");
+  $("stLoop").onclick=()=>{
+    if(!rt.active())pause();
+    s.loop=!s.loop;rt.send("loop",{enabled:s.loop});$("stLoop").setAttribute("aria-pressed",s.loop);seek(s.loop?s.doc.song.loop_start:0);};
+  $("stClick").onclick=e=>{
+    const enabled=e.currentTarget.getAttribute("aria-pressed")!=="true";
+    e.currentTarget.setAttribute("aria-pressed",enabled);rt.send("click",{enabled});
+  };
   $("stPlay").onclick=play;$("stRewind").onclick=()=>seek(0);
   $("stStop").onclick=stop;$("stRec").onclick=record;
   $("stExport").onclick=exportProject;
@@ -338,10 +405,10 @@ function bindFollow() {
   }
   async function check() {
     const path=following;
-    if(!path||checking||document.hidden||s.recording||s.arming||s.writing||s.drag||$("stDialog").open)return;
+    if(!path||checking||(rt.active()&&!rt.ready())||document.hidden||s.recording||s.arming||s.writing||s.drag||$("stDialog").open)return;
     checking=true;
     try {
-      const {command}=await api(path+"/listen",{enabled:true,playing:s.playing,beat:Math.min(16384,s.beat)});
+      const {command}=await api(path+"/listen",{enabled:true,playing:s.playing,beat:Math.min(16384,s.beat),realtime:rt.performanceReport()});
       if(!command||following!==path||s.recording||s.arming||s.writing||document.hidden||$("studioView").hidden)return;
       if(command.revision!==s.doc.revision)await poll();
       if(command.revision!==s.doc?.revision||following!==path)return;

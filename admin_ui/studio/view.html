@@ -58,6 +58,10 @@
     <label>Loop <input type="number" min="0" max="16384" step="any" id="stFrom" aria-label="Loop start"></label>
     <label>to <input type="number" min="0" max="16384" step="any" id="stTo" aria-label="Loop end"> beats</label>
     <span class="st-flex"></span>
+    <div class="st-row st-rt-controls">
+      <button id="stRealtime" aria-pressed="false" title="Connect a real-time instrument session or disconnect"><i></i><span id="stRealtimeText">Real time</span></button>
+      <button id="stPanic" title="Stop playback and release all notes" hidden>Panic</button>
+    </div>
     <div class="st-master"><div class="st-row">Master <output id="stPeak">– dB</output></div><canvas id="stMeterBars" width="148" height="14"></canvas></div>
   </div>
   <div class="st-body">
@@ -105,6 +109,6 @@
     </div>
     <aside id="stInspector"></aside>
   </div>
-  <div id="stStatus" class="st-row"><span id="stOperation" role="status">Ready</span><span class="st-flex"></span><span id="stStats"></span></div>
+  <div id="stStatus" class="st-row"><span id="stOperation" role="status">Ready</span><span class="st-flex"></span><span id="stPerformance" hidden></span><span id="stStats"></span></div>
 </div>
 <dialog id="stDialog"><form id="stForm"><div class="st-row"><h2></h2><span class="st-flex"></span><button type="button" id="stCancel" aria-label="Close"><svg><use href="#close"/></svg></button></div><div id="stDialogBody"></div><div class="st-row" id="stDialogActions"><button type="button" id="stDismiss">Cancel</button><button class="primary" id="stAccept">Create</button></div></form></dialog>

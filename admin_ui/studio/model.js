@@ -142,7 +142,7 @@ export async function poll() {
     const data=catalog!==s.catalog ? await api("/studio/instruments") : null;
     if (s.writing || s.recording || s.arming || before!==versions(s.doc)) return;
     if (data) {
-      if(s.limits && s.configRevision!==config_revision)emit("invalidate");
+      if(s.configRevision!==undefined && s.configRevision!==config_revision)emit("invalidate");
       s.configRevision=config_revision;
       s.catalog=catalog;
       s.instruments=data.instruments;

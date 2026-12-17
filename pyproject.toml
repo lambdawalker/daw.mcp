@@ -15,8 +15,10 @@ dependencies = [
     "python-multipart==0.0.32",
     "PyYAML==6.0.3",
     "ruamel-yaml==0.19.1",
+    "sounddevice==0.5.6",
     "starlette==1.6.0",
     "uvicorn==0.52.1",
+    "websockets==16.0",
 ]
 
 [dependency-groups]

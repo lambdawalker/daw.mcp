@@ -56,4 +56,9 @@ starting at 0. MIDI pitch 60 is middle C. Pan is -1 (left) to 1 (right).
    Other actions are pause, seek (include beat), and stop. Only the most recent command
    is queued. Check GET again for playing and beat. If disabled the user must open that
    shared project and turn on AI playback. You cannot start recording or control devices.
+   An optional realtime object in the response reports the live revision, frames per
+   block, and cumulative late and dropouts counts. In this mode the host automatically
+   picks up shared edits during playback. Group edits into a batch and allow time to load
+   new instruments. If dropouts increase, suggest a larger buffer in Studio > Real time.
+   Live playback can exceed export duration limits. Use /render for final audio.
 """
