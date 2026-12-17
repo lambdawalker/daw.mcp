@@ -83,7 +83,7 @@ class HostStatus:
         with self._lock:
             self._preview = dict(mode=mode, revision=revision, beat=beat) if mode else None
 
-    def record(self, operation: str, status: int, started: float):
+    def record(self, operation: str, status: int, started: float, limits=None):
         with self._lock:
             self._activity.appendleft(
                 {
@@ -91,6 +91,7 @@ class HostStatus:
                     "operation": operation,
                     "status": status,
                     "duration_ms": round((monotonic() - started) * 1000),
+                    **({"limits": limits} if limits else {}),
                 }
             )
 
@@ -148,13 +149,14 @@ class ActivityLog:
         if operation == "/studio" or operation.startswith("/studio/"):
             # Never display client-provided identifiers, paths or project names.
             endpoint = operation.split("/")[-1]
-            if endpoint in ("stream", "analyze") and scope.get("method") == "POST":
+            if endpoint in ("render", "stream", "analyze") and scope.get("method") == "POST":
                 operation = "/studio/" + endpoint
             else:
                 operation = "/studio/" + ("edit" if scope.get("method") == "POST" else "read")
         if scope["type"] != "http" or operation not in {
             "/studio/edit",
             "/studio/read",
+            "/studio/render",
             "/studio/stream",
             "/studio/analyze",
             "/session",
@@ -179,4 +181,5 @@ class ActivityLog:
             await self.app(scope, receive, observe)
         finally:
             if code != 401:
-                scope["app"].state.monitor.record(operation, code, started)
+                limits = scope.get("state", {}).get("arrangement_limits")
+                scope["app"].state.monitor.record(operation, code, started, limits)

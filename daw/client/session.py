@@ -16,8 +16,9 @@ PROJECTS = "/studio/projects"
 
 
 class StudioError(RuntimeError):
-    def __init__(self, status, detail):
+    def __init__(self, status, detail, limits=None):
         self.status = status
+        self.limits = limits or {}
         super().__init__(f"Studio {status} — {detail}")
 
 
@@ -83,10 +84,13 @@ class Studio:
             with conn.getresponse() as response:
                 if response.status not in (200, 201):
                     detail = response.reason
+                    limits = None
                     if response.status >= 400:
                         with suppress(ValueError, KeyError, TypeError):
-                            detail = json.loads(response.read(4096))["detail"]
-                    raise StudioError(response.status, detail)
+                            problem = json.loads(response.read(4096))
+                            detail = problem["detail"]
+                            limits = problem.get("limits")
+                    raise StudioError(response.status, detail, limits)
                 yield response
         finally:
             conn.close()
@@ -217,7 +221,7 @@ class Studio:
             def message():
                 data = json.loads(ws.recv(timeout=self.timeout))
                 if data["type"] == "error":
-                    raise StudioError(data["status"], data["detail"])
+                    raise StudioError(data["status"], data["detail"], data.get("limits"))
                 return data
 
             ws.send(json.dumps(opts, allow_nan=False))

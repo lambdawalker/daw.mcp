@@ -9,6 +9,7 @@ import pedalboard as pb
 from daw.config.models import Settings
 from daw.render.engine import SILENCE_PEAK, dbfs, finish_mix, peak
 from daw.render.midi import Event
+from daw.studio.limits import check_counts
 from daw.studio.media import place
 from daw.studio.models import Bounce, ProjectError, Song, Track
 from daw.studio.sequence import messages
@@ -72,8 +73,7 @@ def arrange(song: Song, options: Bounce, settings: Settings) -> Plan:
         count += len(midi)
         if midi or track.instrument == "audio":
             parts.append(Part(track, midi))
-    if count > settings.max_events or len(parts) > settings.max_parts:
-        raise ProjectError("Arrangement exceeds the host event or part limit")
+    check_counts(settings, parts=len(parts), events=count)
     if not parts:
         raise ProjectError("No audible clips in the selected range")
     return Plan(start, end, frames, parts)

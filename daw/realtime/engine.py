@@ -8,6 +8,7 @@ import numpy as np
 from daw.realtime.voices import Instrument, Synth
 from daw.render.engine import dbfs, peak
 from daw.studio.bounce import effects
+from daw.studio.limits import check_live
 from daw.studio.media import place
 from daw.studio.models import ProjectError
 from daw.studio.sequence import messages
@@ -205,13 +206,7 @@ class Engine:
         self.tick = np.arange(round(0.032 * self.rate)) / self.rate
 
     def update(self, song):
-        if len(song.tracks) > self.settings.max_parts:
-            raise ProjectError("Too many live tracks. Raise Maximum parts in Settings.")
-        if (
-            sum(2 * len(c.notes) + len(c.events) for t in song.tracks for c in t.clips)
-            > self.settings.max_events
-        ):
-            raise ProjectError("Too many live events. Raise Maximum events in Settings.")
+        check_live(song, self.settings)
         if any(t.alias and t.alias not in self.settings.instruments for t in song.tracks):
             raise ProjectError("A live instrument is unavailable. Choose an enabled sound.")
         self.song = song

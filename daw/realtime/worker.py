@@ -13,6 +13,7 @@ import numpy as np
 from daw.realtime.device import speakers
 from daw.realtime.engine import Engine
 from daw.render.midi import InvalidRender
+from daw.studio.limits import ArrangementLimit
 from daw.studio.models import ProjectError
 from daw.studio.store import Studio
 
@@ -114,6 +115,8 @@ def serve(pipe, *args):
     with pipe, suppress(EOFError, BrokenPipeError, ConnectionError):
         try:
             stream(pipe, *args)
+        except ArrangementLimit as exc:
+            send(pipe, type="error", detail=str(exc), limits=exc.limits)
         except (ProjectError, InvalidRender) as exc:
             send(pipe, type="error", detail=str(exc))
         except (EOFError, BrokenPipeError, ConnectionError):

@@ -32,7 +32,11 @@
   <input type="file" id="stFiles" accept=".mid,.midi,.wav,.flac,.mp3,.m4a,.ogg,audio/*" hidden>
   <button id="stExport" class="primary"><svg><use href="#download"/></svg>Export</button>
 </div>
-<div id="stNotice" class="st-row" hidden><span role="status"></span><button aria-label="Dismiss"><svg><use href="#close"/></svg></button></div>
+<div id="stNotice" class="st-row" hidden>
+  <span role="status"></span>
+  <button id="stReviewLimits" hidden>Review limits</button>
+  <button id="stDismissNotice" aria-label="Dismiss"><svg><use href="#close"/></svg></button>
+</div>
 <div id="stWelcome" hidden>
   <div class="st-illustration" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
   <h1>Start a session</h1>

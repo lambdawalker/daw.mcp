@@ -34,6 +34,7 @@
 #stNotice.error { background: #41292b; color: #ffbbb4; }
 #stNotice span { flex: 1; overflow-wrap: anywhere; }
 #studioView #stNotice button { height: 25px; background: transparent; border: 0; }
+#studioView #stNotice #stReviewLimits { color: inherit; border: 1px solid currentColor; white-space: nowrap; }
 #stWelcome { display: grid; justify-items: center; gap: 16px; text-align: center; padding: clamp(50px,12vh,140px) 18px; }
 #stWelcome h1 { font-size: 32px; margin: 5px 0 0; }
 #stWelcome p { max-width: 425px; font-size: 15px; }

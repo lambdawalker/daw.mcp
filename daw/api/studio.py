@@ -20,6 +20,7 @@ from daw.render.midi import InvalidRender
 from daw.render.worker import WorkerUnavailable
 from daw.studio.editing import apply
 from daw.studio.guide import GUIDE
+from daw.studio.limits import ArrangementLimit
 from daw.studio.media import import_audio, inspect_wav
 from daw.studio.models import (
     MAX_DOCUMENT,
@@ -47,6 +48,13 @@ class StudioRoute(APIRoute):
                 response = await handle(request)
                 response.headers["Cache-Control"] = "no-store"
                 return response
+            except ArrangementLimit as exc:
+                request.state.arrangement_limits = exc.limits
+                return JSONResponse(
+                    {"detail": str(exc), "limits": exc.limits},
+                    status_code=exc.status,
+                    headers={"Cache-Control": "no-store"},
+                )
             except ProjectError as exc:
                 raise HTTPException(exc.status, str(exc)) from None
             except ValidationError as exc:

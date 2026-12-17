@@ -62,7 +62,7 @@ function bind(){
   };
   $("stUndo").onclick=()=>mutate("/undo");
   $("stRedo").onclick=()=>mutate("/redo");
-  $("stNotice").querySelector("button").onclick=()=>notice();
+  $("stDismissNotice").onclick=()=>notice();
   document.addEventListener("keydown",e=>{
     if($("studioView").hidden||!s.doc||$("stDialog").open||e.target.closest("input,select,textarea")||e.repeat)return;
     if(e.code==="Space"){e.preventDefault();$(s.recording?"stStop":"stPlay").click();return;}
