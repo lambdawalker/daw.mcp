@@ -7,10 +7,12 @@ from typing import Annotated
 import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
 from daw import ROOT
-from daw.api.server import load_instruments
+from daw.api.server import load_instruments, refresh
+from daw.api.studio import studio_router
 from daw.config.models import HostSettings
 from daw.config.parallel import MAX_MANUAL_CHECKS
 from daw.config.store import SettingsConflict, SettingsStore
@@ -245,4 +247,7 @@ def create_admin(
     def descriptions():
         return FileResponse(UI / "plugin_catalog.json", media_type="application/json")
 
+    if state is not None:
+        app.include_router(studio_router(state, refresh), prefix="/api")
+    app.mount("/studio-ui", StaticFiles(directory=UI / "studio"), name="studio-ui")
     return app

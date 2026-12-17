@@ -10,7 +10,9 @@
   <script src="/plugin_filters.js" defer></script>
   <script src="/admin.js" defer></script>
   <script src="/settings.js" defer></script>
+  <link rel="stylesheet" href="/studio-ui/studio.css">
   <script src="/server.js" defer></script>
+  <script type="module" src="/studio-ui/studio.js"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -39,6 +41,7 @@
       <strong>daw.mcp</strong>
       <nav class="host-tabs" aria-label="Host" hidden>
         <button id="toServer" aria-controls="serverView" aria-pressed="true"><i id="hostLight"></i>Server</button>
+        <button id="toStudio" aria-controls="studioView" aria-pressed="false">Studio</button>
         <button id="toLibrary" aria-controls="libraryView" aria-pressed="false">Plugin library</button>
         <button id="toSettings" aria-controls="settingsView" aria-pressed="false">Settings</button>
       </nav>
@@ -46,6 +49,7 @@
       <span class="local" title="Only this computer can access the dashboard"><svg><use href="#shield"/></svg>Local admin</span>
     </div>
   </header>
+  <main id="studioView" hidden aria-label="Studio"></main>
   <main id="serverView" class="wrap" hidden>
     <div class="title">
       <div>
@@ -56,7 +60,7 @@
       <div class="actions">
         <button id="retryLoads" hidden><svg><use href="#refresh"/></svg>Retry failed</button>
         <button id="checkNetwork" aria-expanded="false" aria-controls="networkHelp" hidden>Check connection</button>
-        <button id="copyInvite" class="primary" disabled title="The AI can browse scanned plugins and render enabled instruments. Replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
+        <button id="copyInvite" class="primary" disabled title="The AI can create and edit shared Studio projects, browse scanned plugins and render enabled instruments. Replaces any unused invitation."><svg><use href="#copy"/></svg>Copy new AI link</button>
       </div>
     </div>
     <section id="networkHelp" class="panel" aria-label="Check connection" hidden>
@@ -115,7 +119,7 @@
     <dialog id="inviteDialog" aria-labelledby="inviteHeading">
       <div class="line"><h2 id="inviteHeading">AI invitation</h2><button data-close aria-label="Close"><svg><use href="#close"/></svg></button></div>
       <p>Copy this private URL to a trusted AI. It works once within 15 minutes.</p>
-      <p>The AI can browse scanned plugins and render enabled instruments. Only you can enable a plugin.</p>
+      <p>The AI can create and edit shared Studio projects, browse scanned plugins and render enabled instruments. Only you can enable a plugin.</p>
       <input id="inviteUrl" readonly aria-label="One-use AI link">
     </dialog>
   </main>

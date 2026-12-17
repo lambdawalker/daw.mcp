@@ -15,3 +15,5 @@ instruments.yaml
 *.wav
 renders/
 patches/
+
+.studio/

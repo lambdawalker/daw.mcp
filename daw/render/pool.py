@@ -180,20 +180,37 @@ class RenderPool:
                 validate_values({n: Parameter(**v) for n, v in parameters.items()}, values)
 
             def synthesize(alias, messages):
-                worker = self._owners[alias]
-                try:
-                    return worker.synthesize(
-                        alias, messages, options.parameters.get(alias, {}), score.frames, deadline
-                    )
-                except (TimeoutError, WorkerUnavailable):
-                    for name, owner in self._owners.items():
-                        if owner is worker:
-                            self._publish(
-                                name, "failed", "Render worker stopped. Reload the instrument."
-                            )
-                    raise
+                return self._synthesize(
+                    alias, messages, options.parameters.get(alias, {}), score.frames, deadline
+                )
 
             return mix_score(score, self.settings, synthesize)
+
+    def render_project(self, song, options, read_audio):
+        from daw.plugins.instruments import Parameter, validate_values
+        from daw.studio.bounce import arrange, mix
+
+        with self._lock:
+            deadline = monotonic() + self.settings.render_timeout_seconds
+            plan = arrange(song, options, self.settings)
+            vst = [part for part in plan.parts if part.track.alias and part.midi]
+            self._ensure({part.track.alias for part in vst}, deadline)
+            for part in vst:
+                parameters = self._entries[part.track.alias]["parameters"]
+                validate_values(
+                    {n: Parameter(**v) for n, v in parameters.items()}, part.track.parameters
+                )
+            return mix(song, plan, self.settings, self._synthesize, read_audio, deadline)
+
+    def _synthesize(self, alias, messages, parameters, frames, deadline):
+        worker = self._owners[alias]
+        try:
+            return worker.synthesize(alias, messages, parameters, frames, deadline)
+        except (TimeoutError, WorkerUnavailable):
+            for name, owner in self._owners.items():
+                if owner is worker:
+                    self._publish(name, "failed", "Render worker stopped. Reload the instrument.")
+            raise
 
     def close(self):
         with self._lock:

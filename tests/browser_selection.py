@@ -78,7 +78,9 @@ class BrowserTest(unittest.TestCase):
         cls.addClassCleanup(thread.join, 5)
         cls.addClassCleanup(setattr, server, "should_exit", True)
         pw = cls.enterClassContext(sync_playwright())
-        cls.browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+        cls.browser = pw.chromium.launch(
+            executable_path=os.getenv("CHROMIUM"), args=getattr(cls, "browser_args", [])
+        )
         cls.addClassCleanup(cls.browser.close)
 
 

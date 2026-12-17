@@ -1,6 +1,51 @@
 # daw.mcp
 
-Render MIDI on a Windows host from an isolated VM or container. FastAPI accepts MIDI bytes and instrument aliases. Only the host chooses plugins, patches, FX and storage. The default response is stereo PCM WAV with measurements.
+Compose, record and mix on a Windows host with an AI agent on another machine. Studio and the agent edit the same saved arrangement. The host controls project access, plugins, patches, recording and storage. The original MIDI-to-WAV API also works independently.
+
+## Studio
+
+Start [the host](#windows-host), then choose **Studio → Open demo song → Play**. *Afterglow* has eight bars of keys, bass, drums, pluck and pad. It plays even with an empty plugin library. Use **+** next to the project name to start another song.
+
+![Afterglow in Studio with five tracks, a piano roll and the track inspector](docs/studio.png)
+
+### Work with an AI
+
+1. Select **Share with AI** on a project you want the agent to work on. Host-created projects start private. Agent-created projects start shared and appear in the project selector.
+2. Choose **Server → Copy new AI link** and give the entire [invitation](#connect-an-ai-agent) to a trusted agent. An agent with an active session can already see shared projects. Return to **Studio** to see its edits.
+3. Try asking *“Open Afterglow. Add a new trumpet track answering the keys in bars 5–8. Use an enabled SWAM trumpet if available. Otherwise sketch the part with a built-in sound and suggest a suitable plugin. Render the last four bars and check for clipping.”*
+4. To let the agent play the song through this browser, turn on **AI playback** in the shared project. It permits play, pause, seek and stop while the project is open. Switching projects or leaving Studio turns it off. The agent cannot start a recording.
+
+Sharing gives **all invited sessions on this host** read, edit and render access, including recordings and undo history. **Shared with AI → Make private** blocks subsequent agent access. An existing download cannot be recalled. Only the host can share or delete a project. Use the pencil by the project name to rename or delete it.
+
+### Record, arrange and mix
+
+| Task | Controls |
+| --- | --- |
+| Import | Drop a MIDI or audio file onto the arrangement or choose **Import**. Material starts at the playhead. The browser converts supported compressed formats to PCM WAV. |
+| Record | Choose the red **Record** button for microphone, computer keyboard or Web MIDI input. Select a compatible track first or record onto a new track. Use headphones for overdubs and **Stop** to save. Browser and device permissions apply. |
+| Arrange | Drag clips to move them, drag their right edges to resize, or use **S** to split at the playhead. **Ctrl+D** duplicates a clip. **Delete** removes the selection. Place markers, choose snap spacing and set loop boundaries in beats. |
+| Write MIDI | Select a clip and click in the piano roll to draw. Drag notes or their ends to move or resize. Right-click to erase. Adjust velocity, transpose or quantize. Choose a built-in sound or enabled VST in the inspector. **Load controls** retrieves exposed plugin parameters. |
+| Mix | Set volume, pan, mute, solo and master level in **Mixer**. The inspector adds three-band EQ, compression, delay, reverb and volume automation. Audio clips have gain, source offset and fades. |
+| Compare | **Space** plays or pauses. **History** identifies changes by host or AI. **Ctrl+Z** undoes the most recent change and **Ctrl+Shift+Z** redoes it. Use Command on macOS. |
+| Export | Choose a full WAV mix, a loop range, an isolated WAV stem from the selected track, or a type 1 MIDI file. A stem ignores mute and solo. Loop exports omit the tail. |
+
+**Play** renders the current arrangement on the host before playback. **Live mix** prepares separate channels for immediate fader, pan, mute and solo changes. The browser preview uses its own dynamics processing. WAV exports always run through the host master. This is a browser recording and editing workflow with device-dependent latency. Native low-latency VST monitoring and automatic recording latency compensation are unavailable.
+
+Each project uses one tempo and a quarter-note beat starting at zero. MIDI tempo changes are converted to positions that preserve elapsed time at the project tempo. Audio plays at its source speed. To audition a long piece, set a shorter loop or raise **Settings → Maximum duration**. The render limits apply to each bounce, including its tail. Live mix allows 256 MiB of decoded channels at a time.
+
+Studio saves each edit to `.studio/studio.sqlite3` on the host, separately from the settings, whitelist and saved render directory. Back up this directory with the host stopped. Studio retains up to 32 versions per project and 512 MiB of compressed history in total. It allows 100 projects, up to 64 tracks per project and 1 GiB of stored audio across the host. Each project accepts up to 256 audio sources of up to 128 MiB and 30 minutes each. Removing a clip keeps its source available for reuse and undo. Deleting a project releases its sources.
+
+### Agent API
+
+After exchanging the invitation, use the session bearer token for `GET /studio` (instructions and a working edit example), `GET /studio/schema` (field definitions) and `GET /studio/projects` (shared projects). Append the paths below to `/studio/projects/{id}`. Each write requires the current revision. If another editor changed the song, the host rejects the entire edit with `409`. Read the new version and reconcile before retrying.
+
+| Request | Result |
+| --- | --- |
+| `GET /summary` or `GET /tracks/{track_id}` | Inspect the arrangement or one detailed track. Use the project URL itself for the full document. |
+| `POST /edit`, `POST /undo`, `POST /redo` | Apply a batch of up to 256 operations, or step through saved history. |
+| `POST /audio` or `POST /midi` | Send raw PCM WAV or MIDI with `X-Revision` and optional `X-Start-Beat`. |
+| `GET /transport` or `POST /transport` | Check playback status or queue an audition with the host's permission. |
+| `POST /render` or `GET /midi` | Download the mix, a stem or an excerpt with measurements, or export MIDI. |
 
 ## Windows host
 
@@ -232,7 +277,7 @@ Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) er
 
 ## Development
 
-Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The root shell and batch launchers invoke `daw.host.launcher`.
+Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The `studio` package owns project storage, editing, sequencing, media and mixdown. Its browser editor lives in `admin_ui/studio/`. The root shell and batch launchers invoke `daw.host.launcher`.
 
 ```powershell
 uv sync --locked
@@ -247,7 +292,7 @@ Run the optional browser tests against a synthetic plugin catalog with the follo
 
 ```powershell
 uv run --locked --with playwright==1.62.0 playwright install chromium --only-shell
-uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection -v
+uv run --locked --with playwright==1.62.0 python -m unittest tests.browser_selection tests.browser_studio -v
 ```
 
 Run `node --test tests/plugin_catalog.test.js` to check the offline descriptions, icon data and fallback behavior. The dashboard itself does not require Node.

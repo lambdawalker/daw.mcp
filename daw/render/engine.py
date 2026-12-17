@@ -197,7 +197,6 @@ def prepare_score(data: bytes, options: RenderOptions, settings: Settings) -> Sc
 
 def mix_score(score: Score, settings: Settings, synthesize) -> tuple[bytes, dict]:
     """Apply per-route gain and pan before a single master bus and PCM conversion."""
-    rate = settings.sample_rate
     mix = np.zeros((2, score.frames), dtype=np.float32)
     silent_parts = []
     for part, messages in score.parts:
@@ -208,6 +207,12 @@ def mix_score(score: Score, settings: Settings, synthesize) -> tuple[bytes, dict
         mix_part(mix, audio, part)
         del audio
 
+    return finish_mix(mix, settings, silent_parts)
+
+
+def finish_mix(mix: np.ndarray, settings: Settings, silent_parts: list[str]) -> tuple[bytes, dict]:
+    """Use the same master protection, metering and PCM format for every output."""
+    rate = settings.sample_rate
     master = settings.master
     ceiling = 10 ** (master.ceiling_db / 20)
     pre_peak = peak(mix)
