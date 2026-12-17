@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from daw.realtime.device import outputs
 from daw.realtime.protocol import Open, command
 from daw.realtime.worker import Worker
+from daw.studio.limits import ArrangementLimit
 from daw.studio.models import ProjectError
 
 
@@ -28,6 +29,7 @@ async def forward(ws, worker, setup, timeout):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     connected = False
+    loading = set()
     while True:
         # Never unpickle plugin-process data. PCM frames are fixed size and
         # control updates use a separate JSON envelope on the same private pipe.
@@ -47,8 +49,15 @@ async def forward(ws, worker, setup, timeout):
             if status["type"] == "ready":
                 connected = True
             if connected:
-                loading = status["type"] == "instrument" and status["state"] == "loading"
-                deadline = loop.time() + (timeout if loading else 10)
+                if status["type"] == "instrument":
+                    if status["state"] == "loading":
+                        if not loading:
+                            deadline = loop.time() + timeout
+                        loading.add(status["track"])
+                    else:
+                        loading.discard(status["track"])
+                if not loading:
+                    deadline = loop.time() + 10
 
 
 async def controls(ws, queue):
@@ -59,7 +68,7 @@ async def controls(ws, queue):
 async def push(queue, worker):
     while True:
         data = await queue.get()
-        await asyncio.to_thread(worker.pipe.send, data)
+        await asyncio.to_thread(worker.send, data)
 
 
 async def monitor(state, setup, revision, queue):
@@ -161,6 +170,8 @@ def register(app, state, authority, token, refresh):
                 error = {"type": "error", "detail": detail}
                 if isinstance(exc, ProjectError):
                     error["status"] = exc.status
+                if isinstance(exc, ArrangementLimit):
+                    error["limits"] = exc.limits
                 await ws.send_json(error)
         finally:
             with suppress(WebSocketDisconnect, RuntimeError, OSError):

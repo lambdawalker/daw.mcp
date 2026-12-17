@@ -43,11 +43,16 @@ function showState() {
   emit("instruments");
 }
 
-export function disconnect(message="", limits=null) {
+const loadingTracks=rt=>[...rt.tracks.values()].filter(t=>t.state==="loading");
+
+export function disconnect(message="", limits=null, problem=null) {
   const rt = session;
   if (!rt) return;
-  if (message && rt.loading) {
-    failed=rt.loading;
+  const loading=loadingTracks(rt);
+  const culprit=problem?.track ? loading.find(t=>t.track===problem.track && t.alias===problem.alias)
+    : loading.length===1 ? loading[0] : null;
+  if (message && culprit) {
+    failed=culprit;
     message="Could not load "+failed.alias+". "+message+" Click Live preview to retry.";
   }
   session = null;
@@ -162,9 +167,11 @@ function streamProject(rt) {
       else if (event.type==="status") report(rt,event);
       else if (event.type==="instrument") {
         rt.tracks.set(event.track,event);
-        rt.loading=event.state==="loading" ? event : null;
-        if (rt.loading) status("Loading · "+event.alias);
+        const loading=loadingTracks(rt);
+        if (loading.length>1) status("Loading "+loading.length+" instruments");
+        else if (loading.length) status("Loading · "+loading[0].alias);
         else if (rt.ready) status(s.playing?"Live preview · Playing":"Live preview · Ready");
+        else status("Preparing live preview…");
         emit("instruments");
       } else if (event.type==="controls") {
         s.liveInstruments[event.alias]={loaded:true,parameters:event.parameters};
@@ -177,7 +184,7 @@ function streamProject(rt) {
           rt.stream=null;
           if (s.doc.revision!==rt.revision) streamProject(rt);
           else poll();
-        } else disconnect(event.detail,event.limits);
+        } else disconnect(event.detail,event.limits,event);
       }
     } catch(e) { disconnect(e.message); }
   };

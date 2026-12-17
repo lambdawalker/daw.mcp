@@ -120,13 +120,15 @@ def packet(engine, start, frames, song):
     return output.tobytes()
 
 
-def serve_preview(pipe, settings, project, folder, song):
+def serve_preview(pipe, settings, project, folder, song, ports=()):
     """Run third-party code on a dedicated process main thread, even for HTTP."""
     os.environ.pop("DAW_API_TOKEN", None)
     with pipe, suppress(EOFError, BrokenPipeError, ConnectionError):
         try:
             store = Studio(folder)
-            engine = Engine(settings, BLOCK, lambda key: store.audio(False, project, key))
+            engine = Engine(
+                settings, BLOCK, lambda key: store.audio(False, project, key), ports=ports
+            )
             engine.update(song)
             while True:
                 # The parent sends only its own frame counts and validated project snapshots.

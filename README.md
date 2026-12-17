@@ -33,6 +33,8 @@ Sharing gives **all invited sessions on this host** read, edit and render access
 
 **Live preview** starts when Studio opens a project. Playback stays stopped. The Python worker loads a separate instance for each VST3 track, including muted tracks. The rest of the library stays idle. Track headers and mixer strips show a clock while queued, an amber spinner while loading, and a green check when the instrument is ready. Hover over a warning to see which sound needs attention.
 
+Choose **Server → Parallel loads** to adjust how many instruments start together. Studio uses this limit when opening projects and when an edit adds or replaces several VST tracks. As each instrument finishes, the next queued track can start. Tracks that already have their sound keep the same instance. Set the limit to **1** for serial loading if a sample library needs more memory or struggles with simultaneous starts.
+
 1. Press **Play** at any time. If instruments are still loading, playback starts when the session is ready. **Stop** cancels a pending play request.
 2. Browser audio is the default. To select an audio interface, change the buffer size or enable keyboard input, use the sliders beside **Live preview**, then choose **Connect**. Start at **256 frames**. Browser output queues up to 48 ms of audio at 48 kHz with 256-frame blocks. Hover over the status bar counters for current timing.
 3. Select a MIDI track, then play your keyboard or click the piano roll. With computer keys enabled, use **A W S E D F T G Y H U J K O L P** for C4 through E5. This takes over the **S** shortcut while connected. The split button still works. Choose **Record** to save a take.
@@ -85,7 +87,7 @@ Run `.\run-server.bat` on Windows or `./run-server.sh` in a POSIX shell. This st
 The renderer reads the whitelist at startup **without loading any VSTs**. The **Server** tab shows the API address, instrument states, load progress and durations, the current render and the last 40 API requests. Use **Copy new AI link** to replace any unused invitation. Active sessions continue. Keep the private dashboard link and operator token on the host.
 
 - **Idle** instruments are enabled and load on first use. A render loads only its required instruments and reuses them on subsequent requests. Choose **Load** to prepare one manually, for example before a large job.
-- **Parallel loads** controls how many new instruments can initialize together for one request. Auto uses 60% of available logical CPUs, rounded to the nearest whole number with a minimum of one. Choose 1–8 to limit memory pressure. The dashboard saves `parallel_loads` in `config.yaml`. This is separate from approval checks in **Plugin library**.
+- **Parallel loads** controls how many new instruments can initialize together per live session, agent preview or offline render. Auto uses 60% of available logical CPUs, rounded to the nearest whole number with a minimum of one. Choose 1–8 to limit memory pressure. The dashboard saves `parallel_loads` in `config.yaml`. This is separate from approval checks in **Plugin library**.
 - **Queued** and **Loading** show work in progress. The progress bar covers the requested batch. **Ready** means the instrument is warm. **Failed** includes a reason and a retry action. A timed-out process can affect other instruments it owns.
 - **Render activity** shows the current aliases and recent request status codes and durations. The host excludes request bodies, headers and credentials from this view.
 
@@ -312,7 +314,9 @@ Retry `429` after `Retry-After`. Correct size (`413`) or MIDI/options (`422`) er
 
 Python code lives under `daw/`. The `api` package owns the renderer and local admin endpoints, `host` starts both listeners and tracks their status, `config` manages settings and migration, `plugins` manages VST3 discovery and approvals, and `render` handles MIDI, mixing and worker processes. The `studio` package owns project storage, editing, sequencing, media and mixdown. Its browser editor lives in `admin_ui/studio/`. The `realtime` package runs a separate process for live VSTs, sample scheduling, mixing and device output. The private dashboard WebSocket carries controls, meters and optional stereo PCM to a browser AudioWorklet. The root shell and batch launchers invoke `daw.host.launcher`.
 
-To benchmark live processing without opening an audio device, use the built-in *Afterglow* arrangement. The second example replaces the first two tracks with enabled VST aliases. Substitute aliases from your own library. The table measures block computation after instrument loading. It excludes device and network delays.
+Live sessions with multiple new VSTs use dedicated processes. Each instance stays on its owning process's main thread through playback and teardown. The mixer sends one batch of MIDI events per process per block, collects stereo samples for each track and mixes in project order. A single load runs directly in the mixer.
+
+To benchmark live processing without opening an audio device, use the built-in *Afterglow* arrangement. The second example replaces the first two tracks with enabled VST aliases. Substitute aliases from your own library. Compare **Start(s)** with different **Parallel loads** values to measure process and instrument startup. Block timings include communication with the VST processes and exclude device and network delays.
 
 ```powershell
 uv run --locked python -m daw.realtime.benchmark --rate 48000

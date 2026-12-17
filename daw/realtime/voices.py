@@ -1,6 +1,6 @@
 """Persistent stereo voices. All VST access stays on the worker's main thread."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import numpy as np
 
@@ -88,6 +88,13 @@ class Instrument:
         self.values = {}
         # Pedalboard converts duration to frames by truncating float32 arithmetic.
         self.duration = float(np.nextafter(np.float32(frames / rate), np.float32(np.inf)))
+
+    @property
+    def parameters(self):
+        return {name: asdict(value) for name, value in self.slot.schema.items()}
+
+    def reset_fx(self):
+        self.slot.fx.reset()
 
     def configure(self, values):
         if values == self.values:

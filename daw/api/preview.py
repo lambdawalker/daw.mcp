@@ -70,7 +70,7 @@ class Session:
 
     def render(self, info, update):
         pipe = self.worker.pipe
-        pipe.send((info["start_frame"], info["frames"], update))
+        self.worker.send((info["start_frame"], info["frames"], update))
         data = pipe.recv_bytes(PACKET * STRIDE + 1)
         # Never unpickle results from the plugin process.
         if data == b"invalid":

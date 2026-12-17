@@ -21,6 +21,7 @@ from daw.studio.models import Song
 from daw.studio.store import Studio
 from tests.browser_selection import BrowserTest, catalog
 from tests.fixtures import ensemble
+from tests.test_live_parallel import controlled_owner
 from tests.test_realtime import LiveInstrument
 from tests.test_studio import example
 
@@ -248,8 +249,42 @@ class StudioBrowserTest(BrowserTest):
             with wave.open(str(download.value.path()), "rb") as wav:
                 self.assertEqual(wav.getsampwidth(), 2)
 
+    def test_parallel_track_progress_and_queued_play(self):
+        page = self.page
+        self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
+        self.store.path.write_text("sample_rate: 16000\nparallel_loads: 2\n")
+        path = self.store.path.with_name("instruments.yaml")
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_text("instruments:\n  piano: {vst3: piano.vst3}\n  bass: {vst3: bass.vst3}\n")
+        ctx = multiprocessing.get_context("spawn")
+        gates = {key: ctx.Event() for key in ("piano", "bass")}
+        worker = partial(Worker, owner=partial(controlled_owner, gates=gates))
+        self.enterContext(patch("daw.api.realtime.Worker", worker))
+        song = Song.model_validate(example("vst:piano")["song"])
+        song.tracks[1].instrument = "vst:bass"
+        song.tracks.append(song.tracks[0].model_copy(update={"id": "third", "name": "Keys"}))
+        self.host.studio.create(True, song)
+        badges = page.locator("#stTrackList .st-vst")
+        expect(page.locator("#stTrackList [data-state=loading]")).to_have_count(2, timeout=10000)
+        expect(badges.last).to_have_attribute("data-state", "queued")
+        expect(page.locator("#stOperation")).to_have_text("Loading 2 instruments")
+        page.locator("[data-pane=mix]").click()
+        page.locator("#stPlay").click()
+        gates["bass"].set()
+        expect(badges.nth(1)).to_have_attribute("data-state", "ready")
+        expect(badges.last).to_have_attribute("data-state", "loading")
+        expect(page.locator("#stMix [data-state=loading]")).to_have_count(2)
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Cancel playback")
+        gates["piano"].set()
+        expect(page.locator("#stMix [data-state=ready]")).to_have_count(3)
+        expect(page.locator("#stPlay")).to_have_attribute("aria-label", "Pause")
+        expect(page.locator("#stPeak")).not_to_have_text("– dB")
+        page.locator("#stStop").click()
+
     def test_project_preloads_tracks_and_cancels_pending_play(self):
         page = self.page
+        self.addCleanup(self.store.path.write_bytes, self.store.path.read_bytes())
+        self.store.path.write_text("sample_rate: 16000\nparallel_loads: 1\n")
         path = self.store.path.with_name("instruments.yaml")
         self.addCleanup(path.unlink, missing_ok=True)
         path.write_text(

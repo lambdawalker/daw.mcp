@@ -5,7 +5,8 @@ import math
 
 import numpy as np
 
-from daw.realtime.voices import Instrument, Synth
+from daw.realtime.parallel import ParallelAudio, RemoteInstrument, load_instruments
+from daw.realtime.voices import Synth
 from daw.render.engine import dbfs, peak
 from daw.studio.bounce import effects
 from daw.studio.limits import check_live
@@ -47,13 +48,11 @@ def chase(events, frame):
 
 
 class Channel:
-    def __init__(self, track, settings, frames):
+    def __init__(self, track, settings, frames, source=None):
         self.rate = settings.sample_rate
         self.frames = frames
-        self.source = None
-        if track.alias:
-            self.source = Instrument(settings.instruments[track.alias], self.rate, frames)
-        elif track.instrument != "audio":
+        self.source = source
+        if not track.alias and track.instrument != "audio":
             self.source = Synth(track.instrument, self.rate)
         self.track = None
         self.pending = []
@@ -127,29 +126,32 @@ class Channel:
             self.cursor += 1
         self.position = stop
 
-    def process(self, regions, position, assets, enabled):
-        if self.source:
-            for key, remaining in list(self.preview.items()):
-                if remaining < self.frames:
-                    self.midi(8, key, 0, remaining)
-                    del self.preview[key]
-                else:
-                    self.preview[key] -= self.frames
-            for start, count, offset in regions:
-                self.schedule(start, count, offset)
-            if len(self.pending) > 1:
-                self.pending.sort(key=lambda pair: pair[0])
-            for _, data in self.pending:
-                kind = data[0] >> 4
-                if kind == 9 and data[2]:
-                    self.held.add(data[1])
-                elif kind in (8, 9):
-                    self.held.discard(data[1])
-                elif kind == 11 and data[1] in (120, 123):
-                    self.held.clear()
-            audio = self.source.process(self.pending, self.frames)
-            self.pending = []
-        else:
+    def take_events(self, regions):
+        for key, remaining in list(self.preview.items()):
+            if remaining < self.frames:
+                self.midi(8, key, 0, remaining)
+                del self.preview[key]
+            else:
+                self.preview[key] -= self.frames
+        for start, count, offset in regions:
+            self.schedule(start, count, offset)
+        if len(self.pending) > 1:
+            self.pending.sort(key=lambda pair: pair[0])
+        for _, data in self.pending:
+            kind = data[0] >> 4
+            if kind == 9 and data[2]:
+                self.held.add(data[1])
+            elif kind in (8, 9):
+                self.held.discard(data[1])
+            elif kind == 11 and data[1] in (120, 123):
+                self.held.clear()
+        events, self.pending = self.pending, []
+        return events
+
+    def process(self, regions, position, assets, enabled, audio=None):
+        if audio is None and self.source:
+            audio = self.source.process(self.take_events(regions), self.frames)
+        elif audio is None:
             audio = np.zeros((2, self.frames), np.float32)
             for start, count, offset in regions:
                 a, b = start / self.per_beat, (start + count) / self.per_beat
@@ -185,12 +187,14 @@ class Channel:
 class Engine:
     """Fixed-size audio blocks, with all timeline offsets measured in sample frames."""
 
-    def __init__(self, settings, frames, read_audio=None):
+    def __init__(self, settings, frames, read_audio=None, *, ports=()):
         self.settings = settings
         self.frames = frames
         self.rate = settings.sample_rate
         self.read_audio = read_audio
         self.playing = self.loop = self.click = False
+        self.ports = ports
+        self.parallel = None
         self.channels = {}
         self.assets = {}
         self.position = 0
@@ -230,19 +234,32 @@ class Engine:
                 raise ProjectError("Live monitoring allows 256 MiB of audio sources per project.")
             self.assets[key] = data
         channels = {}
-        for t in song.tracks:
-            channel = self.channels.get(t.id)
-            create = channel is None or channel.track.instrument != t.instrument
-            report = on_load if create and t.alias else None
-            if report:
-                report(t, None)
-            if create:
-                channel = Channel(t, self.settings, self.frames)
-            channel.configure(t, seconds, song.end)
-            channels[t.id] = channel
-            if report:
-                report(t, channel)
-        self.channels = channels
+        pending = []
+        end = song.end
+        for track in song.tracks:
+            channel = self.channels.get(track.id)
+            if channel is None or channel.track.instrument != track.instrument:
+                if track.alias:
+                    pending.append(track)
+                    continue
+                channel = Channel(track, self.settings, self.frames)
+            channel.configure(track, seconds, end)
+            channels[track.id] = channel
+        for key, old in self.channels.items():
+            if channels.get(key) is not old and isinstance(old.source, RemoteInstrument):
+                old.source.close()
+
+        for track, source in load_instruments(
+            self.ports, pending, self.settings, self.frames, on_load
+        ):
+            channel = Channel(track, self.settings, self.frames, source)
+            channel.configure(track, seconds, end)
+            channels[track.id] = channel
+            if on_load:
+                on_load(track, channel)
+        # Completion order never changes summation order or the project timeline.
+        self.channels = {t.id: channels[t.id] for t in song.tracks}
+        self.parallel = ParallelAudio(self.channels.values(), self.frames)
         self.inputs = {pair for pair in self.inputs if pair[0] in channels}
         self.solo = any(t.solo for t in song.tracks)
         if self.loop and self.playing and not self.start <= self.position < self.end:
@@ -259,7 +276,7 @@ class Engine:
                 c.midi(11, 120, 0)
                 c.fx.reset()
                 if c.track.alias:
-                    c.source.slot.fx.reset()
+                    c.source.reset_fx()
         self.inputs.clear()
         self.remaining = 0 if panic else round(self.rate * self.settings.default_tail_seconds)
 
@@ -371,10 +388,11 @@ class Engine:
         if silent and not any(c.pending for c in self.channels.values()):
             return result
         self.remaining = max(0, self.remaining - self.frames)
+        audio = self.parallel.render(regions) if self.parallel.groups else {}
         for channel in self.channels.values():
             track = channel.track
             enabled = not track.mute and (track.solo or not self.solo)
-            result += channel.process(regions, position, self.assets, enabled)
+            result += channel.process(regions, position, self.assets, enabled, audio.get(track.id))
         if silent:
             # Deliver pending note-offs even when a plugin has a long release tail.
             result.fill(0)
