@@ -17,6 +17,7 @@ import daw_client as daw
 
 studio = daw.connect(os.environ.pop("DAW_INVITE_URL"))
 print(studio.request("/health"))
+print(studio.guide())
 print(studio.projects())
 studio.select()  # Only when exactly one project is shared. Otherwise pass its ID.
 clip = studio.listen(start_bar=1, end_bar=2)

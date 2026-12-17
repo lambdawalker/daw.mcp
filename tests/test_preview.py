@@ -317,6 +317,10 @@ class ClientTest(PreviewFixture):
         with patch.object(sys, "path", [str(path), *sys.path]), patch.dict(sys.modules):
             client = importlib.import_module("daw_client")
             api = client.connect(self.link)
+            guide = api.guide()
+            self.assertIn("studio.analyze()", guide)
+            self.assertIn("studio.blocks()", guide)
+            self.assertIn("studio.stream()", guide)
             self.assertEqual(api.projects(), [])
             with self.assertRaises(StudioError) as used:
                 connect(self.link)

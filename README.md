@@ -66,7 +66,7 @@ After exchanging the invitation, use the session bearer token for `GET /studio` 
 
 ### Audio previews for Codex CLI
 
-Share the song in Studio and send Codex the usual **Copy new AI link** URL. The invitation explains how to get the Python client from the same host. A request such as “Compare the brass and master for bars 8–16, lower the trumpet by 2 dB, then check those bars again” can run entirely on the agent computer and the Python host. Chrome can stay closed. The agent preview uses its own playhead and never opens a device. **AI playback** still controls permission to play on your speakers.
+Share the song in Studio and send Codex the usual **Copy new AI link** URL. The invitation opens with a guide to HTTP streaming, live WebSocket previews and audio analysis. It explains how to review a song longer than the WAV export limit and get the Python client from the same host. A request such as “Compare the brass and master for bars 8–16, lower the trumpet by 2 dB, then check those bars again” can run entirely on the agent computer and the Python host. Chrome can stay closed. The agent preview uses its own playhead and never opens a device. **AI playback** still controls permission to play on your speakers.
 
 The **Server → Render activity** panel shows remote previews, including the current revision and beat. Make the project private to stop further delivery. A preview can run alongside local playback and a WAV export. Each uses separate plugin instances and consumes additional CPU and memory.
 

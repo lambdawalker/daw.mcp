@@ -357,7 +357,11 @@ class LauncherTest(unittest.TestCase):
                 client.request("GET", "/ai")
                 prompt = client.getresponse()
                 self.assertEqual(prompt.status, 200)
-                self.assertIn(b"POST /session", prompt.read())
+                instructions = prompt.read()
+                self.assertIn(b"POST /session", instructions)
+                self.assertIn(b"POST /studio/projects/{id}/stream", instructions)
+                self.assertIn(b"WebSocket /studio/projects/{id}/listen", instructions)
+                self.assertIn(b"POST /studio/projects/{id}/analyze", instructions)
                 client.request("POST", "/session", headers={"Authorization": f"Bearer {invite}"})
                 response = client.getresponse()
                 self.assertEqual(response.status, 201)
@@ -374,6 +378,8 @@ class LauncherTest(unittest.TestCase):
                     self.assertEqual(response.status, 200)
                     replacement = json.load(response)["url"]
                 self.assertTrue(replacement.startswith(base + "/ai#token="))
+                client.request("GET", "/ai")
+                self.assertEqual(client.getresponse().read(), instructions)
                 key = replacement.split("#token=")[1]
                 self.assertNotEqual(invite, key)
                 client.request("POST", "/session", headers={"Authorization": f"Bearer {key}"})
